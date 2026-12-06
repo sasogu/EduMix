@@ -21,6 +21,7 @@ const APP_SHELL = [
   './modules/webdav-sync.js',
   './modules/resume-position.js',
   './modules/sleep-timer.js',
+  './modules/metadata-lookup.js',
   './modules/theme.js',
   './modules/module-layout.js',
   './modules/media-session.js',

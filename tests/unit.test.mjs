@@ -6,6 +6,7 @@ import { findDuplicateTracks } from '../modules/duplicate-detector.js';
 import { trackExistsInPlaylist, countTrackReferencesInManualPlaylists, countDropboxPathReferences } from '../modules/track-utils.js';
 import { isResumable, saveResume, loadResume, clearResume, formatResumeTime, RESUME_KEY } from '../modules/resume-position.js';
 import { createSleepTimer, formatRemaining } from '../modules/sleep-timer.js';
+import { createMetadataLookup } from '../modules/metadata-lookup.js';
 import { extractId3TextFrames } from '../modules/id3.js';
 import { formatDuration, getCleanTrackName, getTrackArtist, getTrackDisplayTitle, repairMojibake, applySpanishHeuristics, maybeInferArtistFromName } from '../modules/track-display.js';
 
@@ -197,4 +198,41 @@ test('id3: lee título, artista y álbum (ID3v2.3)', () => {
   const buf = new Uint8Array([...header, ...frames]).buffer;
   assert.deepEqual(extractId3TextFrames(buf), { title: 'Canción', artist: 'Ana', album: 'Disco' });
   assert.equal(extractId3TextFrames(new Uint8Array(20).buffer), null);
+});
+
+test('metadata-lookup: heurística sin red y búsqueda con MusicBrainz simulado', async () => {
+  let calls = 0;
+  const fetchFn = async url => {
+    calls += 1;
+    assert.match(String(url), /musicbrainz\.org/);
+    return { ok: true, json: async () => ({ recordings: [{ score: 95, title: 'Hola', length: 1000, 'artist-credit': [{ name: 'Ana' }], releases: [{ title: 'Disco' }] }] }) };
+  };
+  const enhanced = [];
+  const { ensureTrackMetadata } = createMetadataLookup({ onTrackMetadataEnhanced: t => enhanced.push(t), fetchFn });
+
+  const t1 = { id: 'a', name: 'Beto - Adiós.mp3' };
+  assert.equal(await ensureTrackMetadata(t1), true);
+  assert.equal(t1.artist, 'Beto');
+  assert.equal(calls, 0, 'la heurística no usa la red');
+
+  const t2 = { id: 'b', name: 'Hola', duration: 10 };
+  assert.equal(await ensureTrackMetadata(t2), true);
+  assert.equal(t2.artist, 'Ana');
+  assert.equal(t2.album, 'Disco');
+  const t3 = { id: 'c', name: 'Hola', duration: 10 };
+  await ensureTrackMetadata(t3);
+  assert.equal(calls, 1, 'la segunda pista idéntica sale de la caché');
+  // Comportamiento heredado: un acierto de caché ya resuelto devuelve true sin aplicar los datos a la pista.
+  assert.equal(enhanced.length, 2);
+});
+
+test('metadata-lookup: puntuación baja o error de red no cambian la pista', async () => {
+  const low = createMetadataLookup({
+    onTrackMetadataEnhanced() {},
+    fetchFn: async () => ({ ok: true, json: async () => ({ recordings: [{ score: 10, title: 'X' }] }) }),
+  });
+  const t = { id: 'd', name: 'Solo titulo' };
+  assert.equal(await low.ensureTrackMetadata(t), false);
+  const fail = createMetadataLookup({ onTrackMetadataEnhanced() {}, fetchFn: async () => { throw new Error('offline'); } });
+  assert.equal(await fail.ensureTrackMetadata({ id: 'e', name: 'Otro titulo' }), false);
 });
