@@ -178,7 +178,18 @@
         <button id="pagerNext" class="ghost" title="Página siguiente" aria-label="Página siguiente">▶︎</button>
       </div>
     </section>
-        <section class="card" id="searchSection">
+        <section class="card" id="queueSection">
+      <div class="section-heading">
+        <h2>Cola de reproducción <span id="queueCount" class="queue-count"></span></h2>
+        <div class="section-actions">
+          <button id="queueClear" class="ghost" type="button" disabled>Vaciar cola</button>
+        </div>
+      </div>
+      <p id="queueEmpty" class="queue-empty">La cola está vacía. Usa ⏭ (a continuación) o ☰ (al final) en cualquier pista de la lista.</p>
+      <ol id="queueList" class="queue-list"></ol>
+      <div id="queueAnnounce" class="visually-hidden" role="status" aria-live="polite"></div>
+    </section>
+    <section class="card" id="searchSection">
       <h2>Buscar</h2>
       <input type="search" id="globalSearch" placeholder="Buscar en todas las listas" aria-label="Buscar en todas las listas" />
       <ul id="searchResults"></ul>

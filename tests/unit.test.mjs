@@ -427,3 +427,63 @@ test('playback-order: una sola pista en aleatorio y reset', () => {
   order.reset();
   assert.equal(order.hasHistory(), false);
 });
+
+import { createPlayQueue } from '../modules/play-queue.js';
+
+test('play-queue: añadir, a continuación, mover, quitar y vaciar', () => {
+  const q = createPlayQueue();
+  q.add('a'); q.add('b'); q.add('c');
+  assert.deepEqual(q.items(), ['a', 'b', 'c']);
+  q.add('a'); // no duplica: pasa al final
+  assert.deepEqual(q.items(), ['b', 'c', 'a']);
+  q.playNext('a');
+  assert.deepEqual(q.items(), ['a', 'b', 'c']);
+  assert.equal(q.move('c', -1), true);
+  assert.deepEqual(q.items(), ['a', 'c', 'b']);
+  assert.equal(q.move('a', -1), false, 'no sube más allá del principio');
+  assert.equal(q.move('b', 1), false, 'no baja más allá del final');
+  assert.equal(q.remove('c'), true);
+  assert.equal(q.remove('zzz'), false);
+  assert.equal(q.size(), 2);
+  q.clear();
+  assert.equal(q.size(), 0);
+  assert.equal(q.add(''), false);
+});
+
+test('play-queue: takeNext salta ids que ya no existen y peek no consume', () => {
+  const q = createPlayQueue();
+  q.add('x'); q.add('gone'); q.add('y');
+  const tracks = ['y', 'x'];
+  const resolve = id => tracks.indexOf(id);
+  assert.equal(q.peekNext(resolve), 1);
+  assert.equal(q.size(), 3);
+  assert.equal(q.takeNext(resolve), 1);
+  assert.equal(q.takeNext(resolve), 0, 'salta «gone»');
+  assert.equal(q.takeNext(resolve), -1);
+  q.add('x'); q.add('gone');
+  q.prune(resolve);
+  assert.deepEqual(q.items(), ['x']);
+});
+
+test('playback-order: la cola va antes que el bucle, el aleatorio y el orden de la lista', () => {
+  const queue = createPlayQueue();
+  const state = { tracks: [{ id: 't0' }, { id: 't1' }, { id: 't2' }, { id: 't3' }], currentIndex: 0, shuffle: false, autoLoop: true };
+  const order = createPlaybackOrder({ state, queue });
+  queue.add('t3'); queue.add('t2');
+  assert.equal(order.peekNextIndex(), 3);
+  assert.equal(order.getNextIndex(), 3);
+  state.currentIndex = 3;
+  assert.equal(order.getNextIndex(), 2);
+  state.currentIndex = 2;
+  // cola vacía: vuelve el comportamiento normal (bucle)
+  assert.equal(order.getNextIndex(), 2);
+  state.autoLoop = false;
+  assert.equal(order.getNextIndex(), 3);
+  // en aleatorio, tirar de la cola alimenta el historial de «anterior»
+  state.shuffle = true;
+  state.currentIndex = 1;
+  queue.add('t0');
+  assert.equal(order.getNextIndex(), 0);
+  state.currentIndex = 0;
+  assert.equal(order.getPrevIndex(), 1);
+});

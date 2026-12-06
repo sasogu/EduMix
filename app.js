@@ -22,6 +22,7 @@ import { createMetadataLookup } from './modules/metadata-lookup.js';
 import { createPlaylistState } from './modules/playlist-state.js';
 import { buildPlaylistSnapshot, parseSnapshotPlaylists, createDebouncedWriter } from './modules/local-persistence.js';
 import { createPlaybackOrder } from './modules/playback-order.js';
+import { createPlayQueue } from './modules/play-queue.js';
 
 const playlistEl = document.getElementById('playlist');
 const filePicker = document.getElementById('filePicker');
@@ -259,7 +260,8 @@ const {
 initModuleLayout(STORAGE_KEYS);
 
 // Estado de reproducción aleatoria
-const order = createPlaybackOrder({ state });
+const playQueue = createPlayQueue();
+const order = createPlaybackOrder({ state, queue: playQueue });
 const { getStartIndex, getNextIndex, getPrevIndex, peekNextIndex } = order;
 let searchDebounce = null;
 
@@ -628,6 +630,7 @@ function setActivePlaylist(id) {
     if (players.length && players[activePlayerIndex]) {
       players[activePlayerIndex].pendingTrackIndex = previousIndex;
     }
+    playQueue.clear();
     // Mostrar la pista que sigue sonando con el aviso «(cambiando lista...)»
     updateNowPlaying();
 
@@ -639,6 +642,7 @@ function setActivePlaylist(id) {
   
   // Si no hay reproducción, comportamiento normal
   stopPlayback({ skipPlaylistRender: true, skipControlsUpdate: true });
+  playQueue.clear(); // la cola solo vale para la lista activa
   state.activePlaylistId = id;
   syncTracksFromActivePlaylist();
   loadActiveViewPrefs();
@@ -2265,6 +2269,12 @@ playlistEl?.addEventListener('click', event => {
       }
       playTrack(index).catch(console.error);
       break;
+    case 'queue-next':
+      queueTrack(index, { next: true });
+      break;
+    case 'queue-add':
+      queueTrack(index, { next: false });
+      break;
     case 'rename':
       renameTrack(index).catch(console.error);
       break;
@@ -3508,7 +3518,88 @@ function syncLoopToggle() {
   }
 }
 
+// ---- Cola de reproducción ----
+const queueSection = document.getElementById('queueSection');
+const queueListEl = document.getElementById('queueList');
+const queueEmptyEl = document.getElementById('queueEmpty');
+const queueClearBtn = document.getElementById('queueClear');
+const queueCountEl = document.getElementById('queueCount');
+
+function queueTrack(index, { next = false } = {}) {
+  const track = state.tracks[index];
+  if (!track) return;
+  if (next) playQueue.playNext(track.id);
+  else playQueue.add(track.id);
+  renderQueue();
+  schedulePlaylistRender();
+  announceQueue(next
+    ? `«${getTrackDisplayTitle(track)}» sonará a continuación`
+    : `«${getTrackDisplayTitle(track)}» añadida a la cola`);
+}
+
+function announceQueue(message) {
+  const live = document.getElementById('queueAnnounce');
+  if (live) live.textContent = message;
+}
+
+function renderQueue() {
+  if (!queueListEl) return;
+  playQueue.prune(id => state.tracks.findIndex(t => t?.id === id));
+  const ids = playQueue.items();
+  queueListEl.textContent = '';
+  if (queueCountEl) queueCountEl.textContent = ids.length ? String(ids.length) : '';
+  if (queueEmptyEl) queueEmptyEl.hidden = ids.length > 0;
+  if (queueClearBtn) queueClearBtn.disabled = ids.length === 0;
+  ids.forEach((id, position) => {
+    const track = state.tracks.find(t => t?.id === id);
+    if (!track) return;
+    const li = document.createElement('li');
+    li.className = 'queue-item';
+    const label = document.createElement('span');
+    label.className = 'queue-item-title';
+    label.textContent = `${position + 1}. ${getTrackDisplayTitle(track) || 'Pista'}`;
+    const makeBtn = (text, title, action, disabled = false) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ghost icon-button';
+      b.textContent = text;
+      b.title = title;
+      b.setAttribute('aria-label', `${title}: ${getTrackDisplayTitle(track)}`);
+      b.dataset.queueAction = action;
+      b.dataset.trackId = id;
+      b.disabled = disabled;
+      return b;
+    };
+    li.append(
+      label,
+      makeBtn('▲', 'Subir en la cola', 'up', position === 0),
+      makeBtn('▼', 'Bajar en la cola', 'down', position === ids.length - 1),
+      makeBtn('✕', 'Quitar de la cola', 'remove'),
+    );
+    queueListEl.append(li);
+  });
+}
+
+queueListEl?.addEventListener('click', event => {
+  const btn = event.target.closest('button[data-queue-action]');
+  if (!btn) return;
+  const id = btn.dataset.trackId;
+  const action = btn.dataset.queueAction;
+  if (action === 'up') playQueue.move(id, -1);
+  else if (action === 'down') playQueue.move(id, 1);
+  else if (action === 'remove') playQueue.remove(id);
+  renderQueue();
+  schedulePlaylistRender();
+});
+
+queueClearBtn?.addEventListener('click', () => {
+  playQueue.clear();
+  renderQueue();
+  schedulePlaylistRender();
+});
+
 function updateControls() {
+  renderQueue();
   const activePlaylist = getActivePlaylist();
   const activeIsAuto = !!activePlaylist?.isAuto;
   const nonAutoCount = state.playlists.filter(pl => !pl.isAuto).length;
@@ -3834,7 +3925,25 @@ function renderPlaylist() {
       updateDropboxUI();
     });
 
-    actions.append(playButton, favoriteButton, renameButton, copyButton, removeButton, selector);
+    const queueNextButton = document.createElement('button');
+    queueNextButton.className = 'ghost icon-button';
+    queueNextButton.type = 'button';
+    queueNextButton.textContent = '⏭';
+    queueNextButton.title = 'Reproducir a continuación';
+    queueNextButton.setAttribute('aria-label', 'Reproducir a continuación');
+    queueNextButton.dataset.action = 'queue-next';
+    queueNextButton.dataset.index = String(index);
+
+    const queueAddButton = document.createElement('button');
+    queueAddButton.className = 'ghost icon-button';
+    queueAddButton.type = 'button';
+    queueAddButton.textContent = '☰';
+    queueAddButton.title = 'Añadir al final de la cola';
+    queueAddButton.setAttribute('aria-label', 'Añadir al final de la cola');
+    queueAddButton.dataset.action = 'queue-add';
+    queueAddButton.dataset.index = String(index);
+
+    actions.append(playButton, queueNextButton, queueAddButton, favoriteButton, renameButton, copyButton, removeButton, selector);
     item.append(handle, thumb, title, actions);
     fragment.append(item);
 

@@ -1,6 +1,7 @@
 // Orden de reproducción: siguiente / anterior / inicio, aleatorio sin repetición e historial.
 // Lógica pura sobre `state` (tracks, currentIndex, shuffle, autoLoop); sin DOM ni audio.
-export function createPlaybackOrder({ state, random = Math.random }) {
+export function createPlaybackOrder({ state, queue = null, random = Math.random }) {
+  const resolveId = id => state.tracks.findIndex(t => t?.id === id);
   let shuffleQueue = [];
   let shuffleHistory = [];
 
@@ -45,6 +46,12 @@ export function createPlaybackOrder({ state, random = Math.random }) {
   }
 
   function getNextIndex() {
+    // La cola manual tiene prioridad sobre el bucle, el aleatorio y el orden de la lista
+    const queued = queue ? queue.takeNext(resolveId) : -1;
+    if (queued !== -1) {
+      if (state.shuffle && state.currentIndex !== -1) shuffleHistory.push(state.currentIndex);
+      return queued;
+    }
     if (state.autoLoop && state.currentIndex !== -1) {
       return state.currentIndex;
     }
@@ -72,6 +79,8 @@ export function createPlaybackOrder({ state, random = Math.random }) {
 
   // Igual que getNextIndex, pero sin consumir la cola (para precargar)
   function peekNextIndex() {
+    const queued = queue ? queue.peekNext(resolveId) : -1;
+    if (queued !== -1) return queued;
     if (state.autoLoop && state.currentIndex !== -1) {
       return state.currentIndex;
     }

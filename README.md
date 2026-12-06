@@ -24,6 +24,7 @@ Puedes usarla totalmente en local (sin nube) o activar la sincronización para m
   - **Detección de pistas duplicadas**: el botón ⊜ busca en todas las listas manuales pistas repetidas por nombre de archivo idéntico o por nombre + duración similar (±2 s). Muestra un panel donde puedes escuchar cada versión y elegir cuál conservar, o ignorar el grupo si no son duplicadas reales.
 
 - Reproducción y mezcla
+  - Cola de reproducción: «⏭ Reproducir a continuación» y «☰ Añadir al final de la cola» en cada pista; panel con subir/bajar/quitar y vaciar. Tiene prioridad sobre el bucle y el aleatorio, solo vale para la lista activa y no se guarda entre sesiones.
   - Fundido configurable entre pistas.
   - Repetición automática de la pista actual (loop).
   - Reproducción aleatoria (shuffle) sin repetición hasta agotar la cola.

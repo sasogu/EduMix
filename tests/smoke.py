@@ -108,6 +108,37 @@ def main():
         page.wait_for_function("!document.getElementById('playlistPickerLabel').textContent.includes('Smoke 2')")
         check(True, 'eliminar lista')
 
+        # Cola de reproducción
+        page.evaluate("localStorage.clear()")
+        qfiles = []
+        for name in ('cola1', 'cola2', 'cola3'):
+            path = os.path.join(tmp, name + '.wav')
+            make_wav(path, 4)
+            qfiles.append(path)
+        page.click('#newPlaylist')
+        page.fill('#appDialogInput', 'ListaCola')
+        page.click('#appDialogConfirm')
+        page.wait_for_function("document.getElementById('playlistPickerLabel').textContent.includes('ListaCola')")
+        page.set_input_files('#filePickerFiles', qfiles)
+        page.wait_for_function("document.querySelectorAll('#playlist li').length === 3")
+        rows = page.locator('#playlist li')
+        rows.nth(2).locator('button[data-action="queue-add"]').click()
+        rows.nth(1).locator('button[data-action="queue-add"]').click()
+        check(page.locator('#queueList li').count() == 2, 'cola: dos pistas añadidas')
+        check('cola' in page.inner_text('#queueList li:nth-child(1)') and page.inner_text('#queueCount') == '2', 'cola: contador y listado')
+        page.locator('#queueList li').nth(1).locator('button[data-queue-action="up"]').click()
+        first_after_move = page.inner_text('#queueList li:nth-child(1)')
+        rows = page.locator('#playlist li')
+        rows.nth(0).locator('button[data-action="play"]').click()
+        page.wait_for_function("document.getElementById('togglePlay').textContent === 'Pausar'", timeout=10000)
+        page.click('#nextTrack')
+        page.wait_for_function("document.getElementById('queueList').children.length === 1 && document.getElementById('nowPlaying').textContent !== 'cola1'", timeout=8000)
+        now = page.inner_text('#nowPlaying')
+        check(now in first_after_move, f'cola: «Siguiente» toma la primera de la cola ({now!r})')
+        page.click('#queueClear')
+        check(page.locator('#queueList li').count() == 0 and page.is_visible('#queueEmpty'), 'cola: vaciar')
+        page.click('#togglePlay')
+
         # Cambio de lista mientras suena: la nueva lista debe tomar el relevo y actualizar título y Media Session
         extra = []
         for name, secs, freq in (('cancion A1', 5, 440), ('cancion A2', 5, 550), ('tema B1', 6, 660), ('tema B2', 6, 770)):
