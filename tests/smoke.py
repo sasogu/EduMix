@@ -108,6 +108,38 @@ def main():
         page.wait_for_function("!document.getElementById('playlistPickerLabel').textContent.includes('Smoke 2')")
         check(True, 'eliminar lista')
 
+        # Cambio de lista mientras suena: la nueva lista debe tomar el relevo y actualizar título y Media Session
+        extra = []
+        for name, secs, freq in (('cancion A1', 5, 440), ('cancion A2', 5, 550), ('tema B1', 6, 660), ('tema B2', 6, 770)):
+            path = os.path.join(tmp, name + '.wav')
+            make_wav(path, secs)
+            extra.append(path)
+
+        def new_list(name, files):
+            page.click('#newPlaylist')
+            page.fill('#appDialogInput', name)
+            page.click('#appDialogConfirm')
+            page.wait_for_function("t => document.getElementById('playlistPickerLabel').textContent.includes(t)", arg=name)
+            page.set_input_files('#filePickerFiles', files)
+            page.wait_for_function("document.querySelectorAll('#playlist li').length === 2")
+
+        new_list('ListaA', extra[:2])
+        new_list('ListaB', extra[2:])
+        opts = page.evaluate("Array.from(document.querySelectorAll('#playlistPicker option')).map(o => [o.value, o.textContent])")
+        pick = lambda txt: page.select_option('#playlistPicker', [v for v, t in opts if txt in t][0])
+        pick('ListaA')
+        page.wait_for_timeout(300)
+        page.click('#togglePlay')
+        page.wait_for_function("document.getElementById('togglePlay').textContent === 'Pausar'", timeout=10000)
+        page.wait_for_timeout(1000)
+        pick('ListaB')
+        page.wait_for_function("document.getElementById('nowPlaying').textContent.includes('cambiando lista')", timeout=3000)
+        check(True, 'cambio de lista: se avisa «(cambiando lista...)» y sigue la pista actual')
+        page.wait_for_function("document.getElementById('nowPlaying').textContent.startsWith('tema B')", timeout=12000)
+        ms_title = page.evaluate("navigator.mediaSession.metadata && navigator.mediaSession.metadata.title")
+        check(ms_title and ms_title.startswith('tema B'), f'cambio de lista: toma el relevo la nueva lista ({ms_title!r})')
+        page.click('#togglePlay')
+
         # Offline: el service worker debe servir la app completa
         page.evaluate("navigator.serviceWorker.ready.then(() => 1)")
         page.wait_for_function("navigator.serviceWorker.controller !== null || true")

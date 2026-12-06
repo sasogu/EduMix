@@ -265,7 +265,7 @@ let searchDebounce = null;
 // Estado para manejo de cambio de playlist durante reproducción
 let pendingPlaylistChange = null;
 
-function handlePendingPlaylistChange() {
+function handlePendingPlaylistChange({ fadeDurationOverride } = {}) {
   if (!pendingPlaylistChange) {
     return;
   }
@@ -292,7 +292,11 @@ function handlePendingPlaylistChange() {
   // Reproducir la primera pista de la nueva lista
   const startIndex = getStartIndex(); // Respeta filtros y ordenación
   if (startIndex >= 0 && startIndex < state.tracks.length) {
-    playTrack(startIndex, { fade: false }).catch(console.error);
+    // Con fadeDurationOverride (avance anticipado) hay fundido hacia la nueva lista
+    const options = Number.isFinite(fadeDurationOverride)
+      ? { fadeDurationOverride, auto: true }
+      : { fade: false };
+    playTrack(startIndex, options).catch(console.error);
   } else {
     stopPlayback();
   }
@@ -687,7 +691,9 @@ function setActivePlaylist(id) {
     if (players.length && players[activePlayerIndex]) {
       players[activePlayerIndex].pendingTrackIndex = previousIndex;
     }
-    
+    // Mostrar la pista que sigue sonando con el aviso «(cambiando lista...)»
+    updateNowPlaying();
+
     persistLocalPlaylist();
     requestCloudSync();
     scheduleStorageStatsUpdate();
@@ -1874,7 +1880,9 @@ function cancelAutoAdvance(player) {
 function scheduleAutoAdvance(player, index) {
   cancelAutoAdvance(player);
   const handler = () => {
-    if (state.currentIndex !== index || !state.isPlaying) {
+    // Con un cambio de lista pendiente, la pista que suena ya no está en state.tracks (currentIndex = -1)
+    const pending = Boolean(pendingPlaylistChange) && player.pendingTrackIndex === index;
+    if ((state.currentIndex !== index && !pending) || !state.isPlaying) {
       cancelAutoAdvance(player);
       return;
     }
@@ -1891,7 +1899,9 @@ function scheduleAutoAdvance(player, index) {
     const remaining = audio.duration - audio.currentTime;
     if (remaining <= fadeWindow + 0.05) {
       cancelAutoAdvance(player);
-      if (state.autoLoop && state.tracks[index]) {
+      if (pending) {
+        handlePendingPlaylistChange({ fadeDurationOverride: fadeWindow });
+      } else if (state.autoLoop && state.tracks[index]) {
         playTrack(index, { fadeDurationOverride: fadeWindow, auto: true }).catch(console.error);
       } else {
         const nextIndex = getNextIndex();
@@ -3449,7 +3459,8 @@ async function playTrack(index, options = {}) {
   scheduleAutoAdvance(nextPlayer, index);
 
   nextPlayer.audio.onended = () => {
-    if (state.currentIndex !== index && !nextPlayer.pendingTrackIndex) {
+    // pendingTrackIndex puede ser 0 (primera pista): comparar con undefined, no por veracidad
+    if (state.currentIndex !== index && nextPlayer.pendingTrackIndex === undefined) {
       return;
     }
     
