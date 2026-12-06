@@ -6,6 +6,7 @@ import { findDuplicateTracks } from '../modules/duplicate-detector.js';
 import { trackExistsInPlaylist, countTrackReferencesInManualPlaylists, countDropboxPathReferences } from '../modules/track-utils.js';
 import { isResumable, saveResume, loadResume, clearResume, formatResumeTime, RESUME_KEY } from '../modules/resume-position.js';
 import { createSleepTimer, formatRemaining } from '../modules/sleep-timer.js';
+import { buildPlaylistSnapshot, parseSnapshotPlaylists, createDebouncedWriter } from '../modules/local-persistence.js';
 import { createPlaylistState } from '../modules/playlist-state.js';
 import { createMetadataLookup } from '../modules/metadata-lookup.js';
 import { extractId3TextFrames } from '../modules/id3.js';
@@ -292,4 +293,72 @@ test('playlist-state: Todas las pistas se coloca la primera y no repite pistas',
   api.ensureAllTracksPlaylist();
   assert.equal(state.playlists[0].id, 'auto-all-tracks');
   assert.deepEqual(state.playlists[0].tracks.map(t => t.id), ['t1', 't3']);
+});
+
+test('local-persistence: la instantánea no guarda las pistas de «Todas» y conserva el resto', () => {
+  const state = {
+    playlists: [
+      { id: 'auto-all-tracks', name: 'Todas', isAuto: true, autoType: 'allTracks', tracks: [{ id: 't1' }] },
+      { id: 'p1', name: 'A', tracks: [{ id: 't1' }, { id: 't2' }] },
+    ],
+    activePlaylistId: 'p1', fadeDuration: 3, autoLoop: false, shuffle: true, preferLocalSource: true,
+    playbackRate: 1, normalizationEnabled: true, autoSync: false,
+    viewPageSize: 0, viewPageIndex: 2, viewSort: 'none', viewMinRating: 0,
+  };
+  const snap = buildPlaylistSnapshot({
+    state, serializeTrack: t => ({ id: t.id }), eqBoost: { bass: true },
+    extraState: { dropboxToken: 'x' }, selectedForSyncIds: ['t2'], now: 123,
+  });
+  assert.deepEqual(snap.playlists[0].tracks, []);
+  assert.deepEqual(snap.playlists[1].tracks, [{ id: 't1' }, { id: 't2' }]);
+  assert.equal(snap.view.pageSizeExplicit, true);
+  assert.equal(snap.dropboxToken, 'x');
+  assert.equal(snap.updatedAt, 123);
+  assert.deepEqual(snap.selectedForSyncIds, ['t2']);
+});
+
+test('local-persistence: ida y vuelta de listas, ids de listas automáticas y formato antiguo', () => {
+  const deps = {
+    AUTO_PLAYLISTS: { allTracks: { id: 'auto-all-tracks', name: 'Todas' }, favorites: { id: 'auto-favorites', name: 'Favoritas' } },
+    generateId: () => 'gen',
+    deserializeTrack: t => ({ ...t, ok: true }),
+    createPlaylistObject: (name, tracks) => ({ id: 'new', name, tracks }),
+  };
+  const parsed = parseSnapshotPlaylists({
+    activePlaylistId: 'old-fav',
+    playlists: [
+      { id: 'old-fav', autoType: 'favorites', name: 'x', tracks: [{ id: 't1' }] },
+      { name: 'Sin id' },
+    ],
+  }, deps);
+  assert.equal(parsed.playlists[0].id, 'auto-favorites');
+  assert.equal(parsed.playlists[0].name, 'Favoritas');
+  assert.equal(parsed.playlists[0].tracks[0].ok, true);
+  assert.equal(parsed.playlists[1].id, 'gen');
+  assert.equal(parsed.activePlaylistId, 'auto-favorites');
+  const legacy = parseSnapshotPlaylists({ tracks: [{ id: 'a' }] }, deps);
+  assert.equal(legacy.playlists[0].name, 'Lista 1');
+  assert.equal(legacy.activePlaylistId, 'new');
+  assert.equal(parseSnapshotPlaylists({}, deps), null);
+  assert.equal(parseSnapshotPlaylists({ activePlaylistId: 'zzz', playlists: [{ id: 'a' }] }, deps).activePlaylistId, null);
+});
+
+test('local-persistence: el escritor agrupa llamadas y permite forzar', () => {
+  const timers = [];
+  let writes = 0;
+  const w = createDebouncedWriter({
+    write: () => { writes += 1; },
+    delayMs: 250,
+    setTimer: fn => { timers.push({ fn, off: false }); return timers.length; }, // ids 1-based, como setTimeout
+    clearTimer: id => { timers[id - 1].off = true; },
+  });
+  w.schedule(); w.schedule(); w.schedule();
+  assert.equal(timers.filter(t => !t.off).length, 1, 'solo queda un temporizador vivo');
+  const live = timers.find(t => !t.off);
+  live.fn();
+  assert.equal(writes, 1);
+  w.schedule();
+  w.schedule({ immediate: true });
+  assert.equal(writes, 2);
+  assert.equal(timers.filter(t => !t.off).length, 0);
 });

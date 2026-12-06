@@ -20,6 +20,7 @@ import { initModuleLayout } from './modules/module-layout.js';
 import { createMediaSession } from './modules/media-session.js';
 import { createMetadataLookup } from './modules/metadata-lookup.js';
 import { createPlaylistState } from './modules/playlist-state.js';
+import { buildPlaylistSnapshot, parseSnapshotPlaylists, createDebouncedWriter } from './modules/local-persistence.js';
 
 const playlistEl = document.getElementById('playlist');
 const filePicker = document.getElementById('filePicker');
@@ -139,6 +140,8 @@ const showAppChoice = appDialog.choice;
 
 // Las declaraciones de función se elevan, así que onTrackMetadataEnhanced ya existe aquí.
 const { ensureTrackMetadata } = createMetadataLookup({ onTrackMetadataEnhanced });
+
+const localPlaylistWriter = createDebouncedWriter({ write: () => writePlaylistSnapshot(), delayMs: 250 });
 
 const AUTO_PLAYLISTS = {
   allTracks: {
@@ -470,7 +473,6 @@ const MAX_WAVEFORM_CONCURRENCY = 1;
 const WAVEFORM_MAX_SOURCE_BYTES = 32 * 1024 * 1024; // evita decodificar pistas >32 MB
 const WAVEFORM_MAX_SOURCE_DURATION = 20 * 60; // evita decodificar pistas >20 min
 const COVER_ART_MAX_SOURCE_BYTES = 1 * 1024 * 1024; // 1 MB es suficiente para las cabeceras ID3
-const PERSIST_DEBOUNCE_MS = 250;
 const EQ_BAND_BOOST = { bass: 6, mid: 4, treble: 6 };
 const EQ_SMOOTHING = 0.12;
 const IDB_CONFIG = {
@@ -483,7 +485,6 @@ const IDB_MAX_VALUE_BYTES = 250 * 1024 * 1024; // ~250 MB
 
 let waveformJobsInFlight = 0;
 const waveformJobQueue = [];
-let persistTimer = null;
 let scheduledPlaylistRenderId = null;
 let scheduledPlaylistRenderIsRaf = false;
 
@@ -4072,58 +4073,21 @@ function onTrackMetadataEnhanced(track, { refreshNowPlaying = true } = {}) {
 }
 
 function persistLocalPlaylist(options) {
-  if (options?.immediate) {
-    flushPersistLocalPlaylist();
-    return;
-  }
-  if (persistTimer) {
-    clearTimeout(persistTimer);
-  }
-  persistTimer = setTimeout(() => {
-    flushPersistLocalPlaylist();
-  }, PERSIST_DEBOUNCE_MS);
+  localPlaylistWriter.schedule(options);
 }
 
 function flushPersistLocalPlaylist() {
-  if (persistTimer) {
-    clearTimeout(persistTimer);
-    persistTimer = null;
-  }
-  writePlaylistSnapshot();
+  localPlaylistWriter.flush();
 }
 
 function writePlaylistSnapshot() {
-  const data = {
-    playlists: state.playlists.map(playlist => ({
-      id: playlist.id,
-      name: playlist.name,
-      updatedAt: playlist.updatedAt ?? null,
-      // allTracks auto playlist is always rebuilt on load — don't persist tracks to avoid doubling storage
-      tracks: playlist.autoType === 'allTracks' ? [] : playlist.tracks.map(serializeTrackLocal),
-      isAuto: !!playlist.isAuto,
-      autoType: playlist.autoType || null,
-    })),
-    activePlaylistId: state.activePlaylistId,
-    fadeDuration: state.fadeDuration,
-    autoLoop: state.autoLoop,
-    shuffle: state.shuffle,
-    preferLocalSource: state.preferLocalSource,
-    playbackRate: state.playbackRate,
-    normalizationEnabled: state.normalizationEnabled,
-    autoSync: state.autoSync,
+  const data = buildPlaylistSnapshot({
+    state,
+    serializeTrack: serializeTrackLocal,
     eqBoost: ensureEqState(),
-    ...dropboxSync.getPersistedState(),
-    ...webdavSync.getPersistedState(),
-    view: {
-      pageSize: state.viewPageSize,
-      pageSizeExplicit: state.viewPageSize === 0,
-      pageIndex: state.viewPageIndex,
-      sort: state.viewSort,
-      minRating: state.viewMinRating,
-    },
+    extraState: { ...dropboxSync.getPersistedState(), ...webdavSync.getPersistedState() },
     selectedForSyncIds: Array.from(selectedForSync),
-    updatedAt: Date.now(),
-  };
+  });
   try {
     localStorage.setItem(STORAGE_KEYS.playlist, JSON.stringify(data));
     // Guardar en sidecar también para resiliencia entre versiones
@@ -4204,32 +4168,10 @@ function loadLocalPlaylist() {
     } else if (preferLocalSourceToggle) {
       preferLocalSourceToggle.checked = true;
     }
-    if (Array.isArray(data?.playlists)) {
-      const idMap = new Map();
-      state.playlists = data.playlists.map(playlist => {
-        const originalId = playlist.id || generateId('pl');
-        const autoConfig = playlist.autoType ? AUTO_PLAYLISTS[playlist.autoType] : null;
-        const id = autoConfig?.id || originalId;
-        idMap.set(originalId, id);
-        return {
-          id,
-          name: autoConfig?.name || playlist.name || 'Lista',
-          updatedAt: playlist.updatedAt ?? null,
-          tracks: Array.isArray(playlist.tracks) ? playlist.tracks.map(deserializeTrack) : [],
-          isAuto: Boolean(playlist.isAuto || autoConfig),
-          autoType: playlist.autoType || (autoConfig ? 'favorites' : null),
-        };
-      });
-      if (data.activePlaylistId) {
-        const mapped = idMap.get(data.activePlaylistId) || data.activePlaylistId;
-        if (state.playlists.some(pl => pl.id === mapped)) {
-          state.activePlaylistId = mapped;
-        }
-      }
-    } else if (Array.isArray(data?.tracks)) {
-      const fallback = createPlaylistObject('Lista 1', data.tracks.map(deserializeTrack));
-      state.playlists = [fallback];
-      state.activePlaylistId = fallback.id;
+    const parsed = parseSnapshotPlaylists(data, { AUTO_PLAYLISTS, generateId, deserializeTrack, createPlaylistObject });
+    if (parsed) {
+      state.playlists = parsed.playlists;
+      if (parsed.activePlaylistId) state.activePlaylistId = parsed.activePlaylistId;
     }
     // Filtrar listas que el usuario eliminó explícitamente
     const _deletedIds = loadDeletedPlaylistIds();
