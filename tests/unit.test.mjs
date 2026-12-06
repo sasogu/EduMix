@@ -6,6 +6,7 @@ import { findDuplicateTracks } from '../modules/duplicate-detector.js';
 import { trackExistsInPlaylist, countTrackReferencesInManualPlaylists, countDropboxPathReferences } from '../modules/track-utils.js';
 import { isResumable, saveResume, loadResume, clearResume, formatResumeTime, RESUME_KEY } from '../modules/resume-position.js';
 import { createSleepTimer, formatRemaining } from '../modules/sleep-timer.js';
+import { createPlaylistState } from '../modules/playlist-state.js';
 import { createMetadataLookup } from '../modules/metadata-lookup.js';
 import { extractId3TextFrames } from '../modules/id3.js';
 import { formatDuration, getCleanTrackName, getTrackArtist, getTrackDisplayTitle, repairMojibake, applySpanishHeuristics, maybeInferArtistFromName } from '../modules/track-display.js';
@@ -235,4 +236,60 @@ test('metadata-lookup: puntuación baja o error de red no cambian la pista', asy
   assert.equal(await low.ensureTrackMetadata(t), false);
   const fail = createMetadataLookup({ onTrackMetadataEnhanced() {}, fetchFn: async () => { throw new Error('offline'); } });
   assert.equal(await fail.ensureTrackMetadata({ id: 'e', name: 'Otro titulo' }), false);
+});
+
+function makePlaylistState(initial) {
+  const state = { playlists: initial, activePlaylistId: null, tracks: [] };
+  let n = 0;
+  const calls = { shuffleReset: 0 };
+  const api = createPlaylistState({
+    state,
+    AUTO_PLAYLISTS: { allTracks: { id: 'auto-all-tracks', name: 'Todas' }, favorites: { id: 'auto-favorites', name: 'Favoritas' } },
+    generateId: p => `${p}-${++n}`,
+    getAllTracks: ({ includeAuto } = {}) => state.playlists.filter(pl => includeAuto !== false || !pl.isAuto).flatMap(pl => pl.tracks),
+    renderPlaylistPicker() {},
+    schedulePlaylistRender() {},
+    updateControls() {},
+    resetShuffleState: () => { calls.shuffleReset += 1; },
+  });
+  return { state, api, calls };
+}
+
+test('playlist-state: crea Lista 1 y las listas automáticas al inicializar', () => {
+  const { state, api, calls } = makePlaylistState([]);
+  api.ensurePlaylistsInitialized();
+  const ids = state.playlists.map(p => p.id);
+  assert.ok(ids.includes('auto-all-tracks') && ids.includes('auto-favorites'));
+  assert.equal(state.playlists.find(p => !p.isAuto).name, 'Lista 1');
+  assert.ok(state.playlists.some(p => p.id === state.activePlaylistId));
+  assert.ok(calls.shuffleReset >= 1, 'cambiar de lista reinicia el aleatorio');
+});
+
+test('playlist-state: Favoritas refleja las pistas marcadas sin duplicados', () => {
+  const t1 = { id: 't1', isFavorite: true };
+  const t2 = { id: 't2', isFavorite: false };
+  const { state, api } = makePlaylistState([
+    { id: 'p1', name: 'A', tracks: [t1, t2] },
+    { id: 'p2', name: 'B', tracks: [t1] },
+  ]);
+  api.ensureFavoritesPlaylist();
+  const fav = api.getAutoPlaylistByType('favorites');
+  assert.deepEqual(fav.tracks.map(t => t.id), ['t1']);
+  t2.isFavorite = true;
+  api.refreshFavoritesPlaylist();
+  assert.deepEqual(fav.tracks.map(t => t.id).sort(), ['t1', 't2']);
+  assert.equal(api.getActivePlaylist(), null);
+  state.activePlaylistId = 'p1';
+  assert.equal(api.getActivePlaylist().name, 'A');
+});
+
+test('playlist-state: Todas las pistas se coloca la primera y no repite pistas', () => {
+  const t1 = { id: 't1' };
+  const { state, api } = makePlaylistState([
+    { id: 'p1', name: 'A', tracks: [t1] },
+    { id: 'p2', name: 'B', tracks: [t1, { id: 't3' }] },
+  ]);
+  api.ensureAllTracksPlaylist();
+  assert.equal(state.playlists[0].id, 'auto-all-tracks');
+  assert.deepEqual(state.playlists[0].tracks.map(t => t.id), ['t1', 't3']);
 });
