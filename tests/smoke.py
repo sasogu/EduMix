@@ -44,7 +44,7 @@ def main():
         ctx = browser.new_context()
         page = ctx.new_page()
         page.on('pageerror', lambda e: errors.append(f'pageerror: {e}'))
-        page.on('console', lambda m: m.type == 'error' and errors.append(f'console: {m.text}'))
+        page.on('console', lambda m: m.type == 'error' and errors.append(f'console: {m.text} @ {m.location.get("url", "")}'))
         page.goto(url)
         page.wait_for_selector('#togglePlay')
 
@@ -107,7 +107,8 @@ def main():
         page.reload()
         page.wait_for_selector('#togglePlay', timeout=10000)
         check(True, 'arranca sin conexión')
-        offline_errors = [e for e in errors if 'ERR_INTERNET_DISCONNECTED' not in e]
+        # Se ignoran fallos de recursos externos (p. ej. MusicBrainz sin conexión)
+        offline_errors = [e for e in errors if 'ERR_INTERNET_DISCONNECTED' not in e and not ('Failed to load resource' in e and '@ http://127.0.0.1' not in e)]
         ctx.set_offline(False)
 
         check(not offline_errors, 'sin errores de consola/JS' + (': ' + '; '.join(offline_errors[:3]) if offline_errors else ''))

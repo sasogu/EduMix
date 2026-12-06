@@ -6,6 +6,7 @@ import { findDuplicateTracks } from '../modules/duplicate-detector.js';
 import { trackExistsInPlaylist, countTrackReferencesInManualPlaylists, countDropboxPathReferences } from '../modules/track-utils.js';
 import { isResumable, saveResume, loadResume, clearResume, formatResumeTime, RESUME_KEY } from '../modules/resume-position.js';
 import { createSleepTimer, formatRemaining } from '../modules/sleep-timer.js';
+import { formatDuration, getCleanTrackName, getTrackArtist, getTrackDisplayTitle, repairMojibake, applySpanishHeuristics, maybeInferArtistFromName } from '../modules/track-display.js';
 
 function fakeStorage() {
   const map = new Map();
@@ -154,4 +155,30 @@ test('innerHTML: solo vacía contenedores o escapa los datos', () => {
       assert.ok(ok, `${f}:${i + 1} usa innerHTML sin escapar`);
     });
   }
+});
+
+test('track-display: formato de duración', () => {
+  assert.equal(formatDuration(65), '1:05');
+  assert.equal(formatDuration(NaN), '');
+});
+
+test('track-display: limpia ruta, extensión y guiones bajos', () => {
+  assert.equal(getCleanTrackName({ name: 'carpeta/Mi_cancion.mp3' }), 'Mi cancion');
+  assert.equal(getCleanTrackName({ name: 'Mi_Nombre.mp3', userRenamed: true }), 'Mi Nombre');
+  assert.equal(getCleanTrackName(null), '');
+});
+
+test('track-display: repara mojibake y recupera ñ/ión', () => {
+  assert.equal(repairMojibake('CanciÃ³n'), 'Canción');
+  assert.equal(applySpanishHeuristics('Se\uFFFDor'), 'Señor');
+  assert.equal(applySpanishHeuristics('canci\uFFFDn'), 'canción');
+});
+
+test('track-display: artista y título mostrado', () => {
+  assert.equal(getTrackArtist({ artist: '  Ana  ' }), 'Ana');
+  assert.equal(getTrackDisplayTitle({ name: 'Ana - Hola.mp3', artist: 'Ana' }).includes('Hola'), true);
+  const t = { name: 'Ana - Hola' };
+  assert.equal(maybeInferArtistFromName(t), true);
+  assert.equal(t.artist, 'Ana');
+  assert.equal(t.name, 'Hola');
 });
