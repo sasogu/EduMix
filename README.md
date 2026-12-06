@@ -215,3 +215,8 @@ Distribuido bajo la Licencia MIT. Consulta `LICENSE` para más información.
 ---
 
 ¿Sugerencias o problemas? Abre un issue o comenta qué te gustaría mejorar.
+
+## Pruebas
+
+- `node --test tests/unit.test.mjs` — tests unitarios sin dependencias (duplicados, reanudación, temporizador de sueño, caché del service worker, uso seguro de `innerHTML`).
+- `python3 tests/smoke.py` — smoke test con Playwright (listas, pista local, reanudar, temporizador, arranque sin conexión).

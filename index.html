@@ -98,6 +98,19 @@
             </label>
           </div>
           
+          <label class="sleep-timer-control">
+            <span aria-hidden="true" title="Temporizador de sueño">🌙</span>
+            <select id="sleepTimerSelect" aria-label="Temporizador de sueño">
+              <option value="0">Sin temporizador</option>
+              <option value="15">15 min</option>
+              <option value="30">30 min</option>
+              <option value="45">45 min</option>
+              <option value="60">60 min</option>
+              <option value="90">90 min</option>
+            </select>
+            <span id="sleepTimerStatus" class="sleep-timer-status" aria-live="polite"></span>
+          </label>
+
           <div class="eq-controls" role="group" aria-label="Ecualizador sencillo">
             <span class="eq-label">EQ</span>
             <button id="eqBassBoost" type="button" class="ghost eq-button" aria-pressed="false">Graves+</button>

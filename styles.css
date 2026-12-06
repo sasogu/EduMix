@@ -1024,6 +1024,20 @@ button.danger:not(:disabled):hover {
   transform: translate(1.1rem, -50%);
 }
 
+/* ===== Temporizador de sueño ===== */
+.sleep-timer-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.88rem;
+}
+
+.sleep-timer-status {
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+}
+
 /* ===== Ecualizador ===== */
 .eq-controls {
   display: flex;

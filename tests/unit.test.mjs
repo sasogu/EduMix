@@ -1,0 +1,157 @@
+// Tests unitarios sin dependencias: node --test tests/
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { findDuplicateTracks } from '../modules/duplicate-detector.js';
+import { trackExistsInPlaylist, countTrackReferencesInManualPlaylists, countDropboxPathReferences } from '../modules/track-utils.js';
+import { isResumable, saveResume, loadResume, clearResume, formatResumeTime, RESUME_KEY } from '../modules/resume-position.js';
+import { createSleepTimer, formatRemaining } from '../modules/sleep-timer.js';
+
+function fakeStorage() {
+  const map = new Map();
+  return {
+    getItem: k => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: k => map.delete(k),
+  };
+}
+
+const playlists = [
+  { id: 'p1', name: 'Rock', tracks: [
+    { id: 't1', name: 'Song A', fileName: 'Song A.mp3', duration: 120, dropboxPath: '/a.mp3' },
+    { id: 't2', name: 'Song B', fileName: 'Song B.mp3', duration: 200, dropboxPath: '/b.mp3' },
+  ] },
+  { id: 'p2', name: 'Mix', tracks: [
+    { id: 't3', name: 'Otro', fileName: 'song a.mp3', duration: 121, dropboxPath: '/a2.mp3' },
+    { id: 't4', name: 'Song C', fileName: 'c.mp3', duration: 180 },
+    { id: 't5', name: 'Song C', fileName: 'c-live.mp3', duration: 181 },
+  ] },
+  { id: 'fav', name: 'Favoritas', isAuto: true, tracks: [
+    { id: 't6', name: 'Song A', fileName: 'Song A.mp3', duration: 120, dropboxPath: '/a.mp3' },
+  ] },
+];
+
+test('track-utils: referencias ignoran listas automáticas y la excluida', () => {
+  assert.equal(trackExistsInPlaylist(playlists[0], 't1'), true);
+  assert.equal(trackExistsInPlaylist(playlists[0], 'x'), false);
+  assert.equal(countTrackReferencesInManualPlaylists(playlists, 't1'), 1);
+  assert.equal(countTrackReferencesInManualPlaylists(playlists, 't1', 'p1'), 0);
+  assert.equal(countDropboxPathReferences(playlists, '/a.mp3'), 1);
+});
+
+test('duplicate-detector: nombre de archivo y nombre+duración', () => {
+  const groups = findDuplicateTracks(playlists);
+  const ids = g => g.items.map(i => i.track.id).sort().join(',');
+  assert.ok(groups.some(g => g.criterion === 'fileName' && ids(g) === 't1,t3'));
+  assert.ok(groups.some(g => g.criterion === 'nameAndDuration' && ids(g) === 't4,t5'));
+  assert.ok(!groups.some(g => g.items.some(i => i.track.id === 't6')));
+});
+
+test('resume: solo se guarda entre 5 s y el final', () => {
+  assert.equal(isResumable(2, 100), false);
+  assert.equal(isResumable(50, 100), true);
+  assert.equal(isResumable(97, 100), false);
+  assert.equal(isResumable(50, NaN), true);
+  assert.equal(isResumable(NaN, 100), false);
+});
+
+test('resume: guardar, cargar y borrar', () => {
+  const st = fakeStorage();
+  assert.equal(saveResume(st, { playlistId: 'p1', trackId: 't1', position: 61.7, duration: 300 }), true);
+  assert.deepEqual({ ...loadResume(st), updatedAt: 0 }, { playlistId: 'p1', trackId: 't1', position: 61, updatedAt: 0 });
+  // una posición no reanudable borra la entrada anterior
+  saveResume(st, { playlistId: 'p1', trackId: 't1', position: 299, duration: 300 });
+  assert.equal(loadResume(st), null);
+  st.setItem(RESUME_KEY, '{no es json');
+  assert.equal(loadResume(st), null);
+  st.setItem(RESUME_KEY, JSON.stringify({ playlistId: 1, trackId: 't' }));
+  assert.equal(loadResume(st), null);
+  clearResume(st);
+  assert.equal(saveResume(st, { playlistId: '', trackId: 't', position: 50 }), false);
+});
+
+test('resume: formato de tiempo', () => {
+  assert.equal(formatResumeTime(65), '1:05');
+  assert.equal(formatResumeTime(3725), '1:02:05');
+  assert.equal(formatResumeTime(-3), '0:00');
+});
+
+test('sleep-timer: fundido y parada con temporizadores simulados', () => {
+  let t = 0;
+  const timers = [];
+  const events = [];
+  const timer = createSleepTimer({
+    fadeMs: 1000,
+    now: () => t,
+    setTimer: (fn, ms) => { timers.push({ fn, at: t + ms, id: timers.length, off: false }); return timers.length - 1; },
+    clearTimer: id => { if (timers[id]) timers[id].off = true; },
+    onFadeStart: ms => events.push(['fade', ms]),
+    onFinish: () => events.push(['finish']),
+  });
+  const advance = to => {
+    t = to;
+    timers.filter(x => !x.off && x.at <= t).sort((a, b) => a.at - b.at).forEach(x => { x.off = true; x.fn(); });
+  };
+  assert.equal(timer.start(5000), true);
+  assert.equal(timer.isActive(), true);
+  assert.equal(timer.remainingMs(), 5000);
+  advance(3999);
+  assert.deepEqual(events, []);
+  advance(4000);
+  assert.deepEqual(events, [['fade', 1000]]);
+  assert.equal(timer.isFading(), true);
+  advance(5000);
+  assert.deepEqual(events, [['fade', 1000], ['finish']]);
+  assert.equal(timer.isActive(), false);
+});
+
+test('sleep-timer: cancelar evita el final y avisa si estaba en fundido', () => {
+  let t = 0;
+  const timers = [];
+  const events = [];
+  const timer = createSleepTimer({
+    fadeMs: 1000,
+    now: () => t,
+    setTimer: (fn, ms) => { timers.push({ fn, at: ms, off: false }); return timers.length - 1; },
+    clearTimer: id => { timers[id].off = true; },
+    onFadeStart: () => events.push('fade'),
+    onFinish: () => events.push('finish'),
+  });
+  timer.start(3000);
+  assert.equal(timer.cancel(), false);
+  assert.ok(timers.every(x => x.off));
+  timer.start(3000);
+  timers[2].off = true; timers[2].fn(); // dispara el fundido
+  assert.equal(timer.cancel(), true);
+  assert.equal(timer.isActive(), false);
+  assert.equal(timer.start(0), false);
+  assert.equal(timer.start(-5), false);
+});
+
+test('sleep-timer: formato de tiempo restante', () => {
+  assert.equal(formatRemaining(61000), '2 min');
+  assert.equal(formatRemaining(60000), '1 min');
+  assert.equal(formatRemaining(-1), '0 min');
+});
+
+test('service worker: precachea todos los módulos que se importan', () => {
+  const sw = readFileSync(new URL('../service-worker.js', import.meta.url), 'utf8');
+  const shell = new Set([...sw.matchAll(/'\.\/(modules\/[^']+\.js)'/g)].map(m => m[1]));
+  const files = readdirSync(new URL('../modules/', import.meta.url)).filter(f => f.endsWith('.js'));
+  const missing = files.filter(f => !shell.has(`modules/${f}`));
+  assert.deepEqual(missing, [], `Faltan en APP_SHELL: ${missing.join(', ')}`);
+});
+
+test('innerHTML: solo vacía contenedores o escapa los datos', () => {
+  const root = new URL('../', import.meta.url);
+  const files = ['app.js', ...readdirSync(new URL('modules/', root)).map(f => `modules/${f}`)];
+  for (const f of files) {
+    const lines = readFileSync(new URL(f, root), 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      if (!/\.innerHTML\s*=/.test(line) || /\.innerHTML\s*=\s*(''|"");?/.test(line)) return;
+      const block = lines.slice(i, i + 4).join('\n');
+      const ok = /app-dialog\.js/.test(f) || /escapeHtml\(/.test(block);
+      assert.ok(ok, `${f}:${i + 1} usa innerHTML sin escapar`);
+    });
+  }
+});

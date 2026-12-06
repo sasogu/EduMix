@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Smoke test de EduMix con Playwright (Python) y un servidor estático local.
+
+Uso: python3 tests/smoke.py   (requiere `pip install playwright` y un Chromium)
+"""
+import math, os, shutil, struct, sys, tempfile, threading, wave
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from playwright.sync_api import sync_playwright
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+def make_wav(path, seconds=30):
+    rate = 8000
+    with wave.open(path, 'wb') as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.writeframes(b''.join(struct.pack('<h', int(8000 * math.sin(2 * math.pi * 440 * i / rate))) for i in range(rate * seconds)))
+
+
+def check(cond, msg):
+    print(('OK   ' if cond else 'FAIL ') + msg)
+    if not cond:
+        check.failed += 1
+check.failed = 0
+
+
+def main():
+    tmp = tempfile.mkdtemp()
+    wav = os.path.join(tmp, 'tono de prueba.wav')
+    make_wav(wav)
+    server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=ROOT))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f'http://127.0.0.1:{server.server_port}/index.html'
+    errors = []
+    with sync_playwright() as p:
+        kw = {'executable_path': '/usr/bin/chromium'} if os.path.exists('/usr/bin/chromium') else {}
+        browser = p.chromium.launch(args=['--autoplay-policy=no-user-gesture-required'], **kw)
+        ctx = browser.new_context()
+        page = ctx.new_page()
+        page.on('pageerror', lambda e: errors.append(f'pageerror: {e}'))
+        page.on('console', lambda m: m.type == 'error' and errors.append(f'console: {m.text}'))
+        page.goto(url)
+        page.wait_for_selector('#togglePlay')
+
+        # Listas: crear y renombrar
+        page.click('#newPlaylist')
+        page.fill('#appDialogInput', 'Prueba smoke')
+        page.click('#appDialogConfirm')
+        page.wait_for_function("document.getElementById('playlistPickerLabel').textContent.includes('Prueba smoke')")
+        check(True, 'crear lista')
+        page.click('#renamePlaylist')
+        page.fill('#appDialogInput', 'Smoke 2')
+        page.click('#appDialogConfirm')
+        page.wait_for_function("document.getElementById('playlistPickerLabel').textContent.includes('Smoke 2')")
+        check(True, 'renombrar lista')
+
+        # Pista local
+        page.set_input_files('#filePickerFiles', wav)
+        page.wait_for_selector('#playlist li', timeout=10000)
+        check(page.locator('#playlist li').count() == 1, 'añadir pista local')
+
+        # Reproducir 7 s y recargar: debe ofrecer continuar
+        page.click('#togglePlay')
+        page.wait_for_function("document.getElementById('togglePlay').textContent === 'Pausar'", timeout=10000)
+        check(True, 'reproducir')
+        page.wait_for_timeout(7500)
+        page.click('#togglePlay')
+        page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        resume = page.evaluate("localStorage.getItem('edumix-resume')")
+        check(bool(resume), 'posición guardada en localStorage')
+        page.reload()
+        page.wait_for_selector('#togglePlay')
+        try:
+            page.wait_for_function("document.getElementById('nowPlaying').textContent.startsWith('Continuar:')", timeout=5000)
+        except Exception:
+            print('DEBUG', page.inner_text('#nowPlaying'), page.evaluate("localStorage.getItem('edumix-resume')"), page.evaluate("JSON.parse(localStorage.getItem('edumix-playlist')).activePlaylistId"), page.locator('#playlist li').count())
+            raise
+        check(True, 'tras recargar ofrece «Continuar»')
+
+        # Temporizador de sueño
+        page.select_option('#sleepTimerSelect', '15')
+        check('15 min' in page.inner_text('#sleepTimerStatus'), 'temporizador de sueño activado')
+        page.select_option('#sleepTimerSelect', '0')
+        check(page.inner_text('#sleepTimerStatus').strip() == '', 'temporizador cancelado')
+
+        # Eliminar la lista (limpieza + comprobación)
+        page.click('#deletePlaylist')
+        page.click('#appDialogConfirm')
+        page.wait_for_function("!document.getElementById('playlistPickerLabel').textContent.includes('Smoke 2')")
+        check(True, 'eliminar lista')
+
+        # Offline: el service worker debe servir la app completa
+        page.evaluate("navigator.serviceWorker.ready.then(() => 1)")
+        page.wait_for_function("navigator.serviceWorker.controller !== null || true")
+        page.reload()
+        page.wait_for_function("navigator.serviceWorker.controller !== null", timeout=10000)
+        names = page.evaluate("caches.keys().then(async ks => { const c = await caches.open(ks[0]); return (await c.keys()).map(r => new URL(r.url).pathname); })")
+        check(any(n.endswith('dropbox-sync.js') for n in names) and any(n.endswith('webdav-sync.js') for n in names),
+              'caché contiene los módulos de sincronización')
+        ctx.set_offline(True)
+        page.reload()
+        page.wait_for_selector('#togglePlay', timeout=10000)
+        check(True, 'arranca sin conexión')
+        offline_errors = [e for e in errors if 'ERR_INTERNET_DISCONNECTED' not in e]
+        ctx.set_offline(False)
+
+        check(not offline_errors, 'sin errores de consola/JS' + (': ' + '; '.join(offline_errors[:3]) if offline_errors else ''))
+        browser.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+    server.shutdown()
+    print('\nRESULTADO:', 'FALLO' if check.failed else 'TODO OK')
+    sys.exit(1 if check.failed else 0)
+
+
+if __name__ == '__main__':
+    main()

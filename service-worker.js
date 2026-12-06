@@ -1,6 +1,6 @@
 try { importScripts('./version.js'); } catch {}
 
-const APP_VERSION = self.EDUMIX_VERSION || '1.8.9';
+const APP_VERSION = self.EDUMIX_VERSION || '1.9.0';
 const CACHE_NAME = `edumix-cache-v${APP_VERSION}`;
 // Mantén el shell mínimo y coherente: evita diferencias y claves ambiguas
 const APP_SHELL = [
@@ -17,6 +17,11 @@ const APP_SHELL = [
   './modules/waveform-ui.js',
   './modules/duplicate-detector.js',
   './modules/duplicate-ui.js',
+  './modules/dropbox-sync.js',
+  './modules/webdav-sync.js',
+  './modules/resume-position.js',
+  './modules/sleep-timer.js',
+  './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
 ];

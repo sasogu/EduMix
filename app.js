@@ -11,6 +11,8 @@ import {
   trackExistsInPlaylist,
 } from './modules/track-utils.js';
 import { createDuplicateUi } from './modules/duplicate-ui.js';
+import { saveResume, loadResume, clearResume, formatResumeTime } from './modules/resume-position.js';
+import { createSleepTimer, formatRemaining } from './modules/sleep-timer.js';
 
 const playlistEl = document.getElementById('playlist');
 const filePicker = document.getElementById('filePicker');
@@ -118,6 +120,8 @@ const eqBassBtn = document.getElementById('eqBassBoost');
 const eqMidBtn = document.getElementById('eqMidBoost');
 const eqTrebleBtn = document.getElementById('eqTrebleBoost');
 const detectDuplicatesBtn = document.getElementById('detectDuplicates');
+const sleepTimerSelect = document.getElementById('sleepTimerSelect');
+const sleepTimerStatus = document.getElementById('sleepTimerStatus');
 
 const appDialog = createAppDialog();
 const showAppAlert = appDialog.alert;
@@ -2185,7 +2189,7 @@ function createPlayer() {
   compressor.connect(ctx.destination);
   const player = { audio, gain, compressor, eq, stopTimeout: null, advanceHandler: null, trackId: null };
   applyEqSettings(player);
-  audio.addEventListener('timeupdate', () => { handleWaveformProgress(player); updateTimeDisplay(player); });
+  audio.addEventListener('timeupdate', () => { handleWaveformProgress(player); updateTimeDisplay(player); persistResumePosition(player); });
   audio.addEventListener('loadedmetadata', () => handleWaveformMetadata(player));
   audio.addEventListener('error', () => handlePlayerError(player));
   return player;
@@ -2752,6 +2756,11 @@ togglePlayBtn?.addEventListener('click', () => {
   }
   ensurePlayers();
   if (state.currentIndex === -1) {
+    const resume = takePendingResume();
+    if (resume) {
+      playTrack(resume.index, { fade: false, startAt: resume.position }).catch(console.error);
+      return;
+    }
     const start = getStartIndex();
     playTrack(start).catch(console.error);
     return;
@@ -3578,7 +3587,7 @@ async function playTrack(index, options = {}) {
   // Política "subir al reproducir" eliminada: solo sincronización manual
   // Marca como reproducida para permitir descargas/forma de onda bajo política "solo al reproducir"
   track._hasPlayed = true;
-  const { fade = true, fadeDurationOverride, auto = false } = options;
+  const { fade = true, fadeDurationOverride, auto = false, startAt = 0 } = options;
   setWaveformTrack(track);
 
   await ensureContextRunning();
@@ -3681,7 +3690,7 @@ async function playTrack(index, options = {}) {
   }
   // Aplicar velocidad actual
   try { nextPlayer.audio.playbackRate = Number(state.playbackRate) || 1; } catch {}
-  nextPlayer.audio.currentTime = 0;
+  nextPlayer.audio.currentTime = Number.isFinite(startAt) && startAt > 0 ? startAt : 0;
   nextPlayer.trackId = track.id;
   // Intentar extraer carátula si no la tenemos aún
   if (!track.coverUrl) {
@@ -3794,6 +3803,7 @@ async function playTrack(index, options = {}) {
     if (nextIndex !== -1) {
       playTrack(nextIndex, { fade: false, auto: true }).catch(console.error);
     } else {
+      clearResume(localStorage);
       stopPlayback();
     }
   };
@@ -3863,7 +3873,10 @@ function updateNowPlaying() {
   
   const track = state.tracks[state.currentIndex];
   if (!track) {
-    nowPlayingEl.textContent = 'Ninguna pista seleccionada';
+    const resume = peekPendingResume();
+    nowPlayingEl.textContent = resume
+      ? `Continuar: ${getTrackDisplayTitle(state.tracks[resume.index])} · ${formatResumeTime(resume.position)}`
+      : 'Ninguna pista seleccionada';
     updateCoverArtDisplay(null);
     updateNowRatingUI();
     if (timeDisplayEl) timeDisplayEl.textContent = '—:—';
@@ -5750,12 +5763,134 @@ function updateNormalizationLive() {
   }
 }
 
+// ---- Reanudar donde se dejó ----
+let pendingResume = null;
+let lastResumeSave = 0;
+
+function persistResumePosition(player, { force = false } = {}) {
+  if (!player || player !== players[activePlayerIndex]) return;
+  const track = state.tracks[state.currentIndex];
+  if (!track || player.trackId !== track.id || !state.activePlaylistId) return;
+  const nowMs = Date.now();
+  if (!force && nowMs - lastResumeSave < 5000) return;
+  lastResumeSave = nowMs;
+  saveResume(localStorage, {
+    playlistId: state.activePlaylistId,
+    trackId: track.id,
+    position: player.audio.currentTime,
+    duration: player.audio.duration,
+  });
+}
+
+function peekPendingResume() {
+  if (!pendingResume || state.currentIndex !== -1) return null;
+  if (pendingResume.playlistId !== state.activePlaylistId) return null;
+  const index = state.tracks.findIndex(t => t?.id === pendingResume.trackId);
+  if (index === -1) return null;
+  return { index, position: pendingResume.position };
+}
+
+function takePendingResume() {
+  const resume = peekPendingResume();
+  pendingResume = null;
+  return resume;
+}
+
+if (typeof window !== 'undefined') {
+  const flushResume = () => {
+    const p = players[activePlayerIndex];
+    if (p) persistResumePosition(p, { force: true });
+  };
+  window.addEventListener('pagehide', flushResume);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushResume();
+  });
+}
+
+// ---- Temporizador de sueño ----
+let sleepStatusInterval = null;
+
+function updateSleepStatus() {
+  if (!sleepTimerStatus) return;
+  if (!sleepTimer.isActive()) {
+    sleepTimerStatus.textContent = '';
+    return;
+  }
+  sleepTimerStatus.textContent = sleepTimer.isFading()
+    ? 'Apagando…'
+    : `Se detiene en ${formatRemaining(sleepTimer.remainingMs())}`;
+}
+
+function stopSleepStatusUpdates() {
+  if (sleepStatusInterval) window.clearInterval(sleepStatusInterval);
+  sleepStatusInterval = null;
+  updateSleepStatus();
+}
+
+function fadeOutPlayers(durationMs) {
+  const seconds = Math.max(0.1, durationMs / 1000);
+  players.forEach(p => {
+    try {
+      if (DIRECT_AUDIO_MODE) return; // sin Web Audio no hay control de volumen
+      const now = audioNow();
+      const g = p.gain.gain;
+      g.cancelScheduledValues(now);
+      g.setValueAtTime(g.value, now);
+      g.linearRampToValueAtTime(0, now + seconds);
+    } catch {}
+  });
+  updateSleepStatus();
+}
+
+function finishSleepTimer() {
+  players.forEach(p => {
+    try { p.audio.pause(); } catch {}
+    cancelAutoAdvance(p);
+  });
+  state.isPlaying = false;
+  persistResumePosition(players[activePlayerIndex], { force: true });
+  stopSleepStatusUpdates();
+  if (sleepTimerSelect) sleepTimerSelect.value = '0';
+  // Restaura el volumen para la próxima vez que se pulse reproducir
+  updateNormalizationLive();
+  players.forEach(p => {
+    try {
+      if (p !== players[activePlayerIndex]) p.gain.gain.setValueAtTime(0, audioNow());
+    } catch {}
+  });
+  updateControls();
+  updateMediaSessionPlaybackState();
+}
+
+const sleepTimer = createSleepTimer({
+  fadeMs: 10000,
+  onFadeStart: fadeOutPlayers,
+  onFinish: finishSleepTimer,
+});
+
+function setSleepTimer(minutes) {
+  const wasFading = sleepTimer.cancel();
+  if (wasFading) updateNormalizationLive();
+  if (!(minutes > 0)) {
+    stopSleepStatusUpdates();
+    return;
+  }
+  sleepTimer.start(minutes * 60000);
+  updateSleepStatus();
+  if (sleepStatusInterval) window.clearInterval(sleepStatusInterval);
+  sleepStatusInterval = window.setInterval(updateSleepStatus, 15000);
+}
+
+sleepTimerSelect?.addEventListener('change', () => setSleepTimer(Number(sleepTimerSelect.value) || 0));
+
 async function initialize() {
   updateFooterVersion().catch(console.error);
   loadLocalPlaylist();
+  pendingResume = loadResume(localStorage);
   const allTracks = getAllTracks();
   renderPlaylist();
   updateControls();
+  updateNowPlaying();
   setupMediaSession();
   updateMediaSessionMetadata();
   updateMediaSessionPlaybackState();
