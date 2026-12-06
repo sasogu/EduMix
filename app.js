@@ -14,6 +14,10 @@ import { createDuplicateUi } from './modules/duplicate-ui.js';
 import { saveResume, loadResume, clearResume, formatResumeTime } from './modules/resume-position.js';
 import { createSleepTimer, formatRemaining } from './modules/sleep-timer.js';
 import { formatDuration, getCleanTrackName, getTrackArtist, getTrackDisplayTitle, appendFavoriteIndicator, maybeInferArtistFromName, isNameMojibake, repairMojibake, applySpanishHeuristics } from './modules/track-display.js';
+import { extractCoverArtFromArrayBuffer, extractId3TextFrames } from './modules/id3.js';
+import { initTheme } from './modules/theme.js';
+import { initModuleLayout } from './modules/module-layout.js';
+import { createMediaSession } from './modules/media-session.js';
 
 const playlistEl = document.getElementById('playlist');
 const filePicker = document.getElementById('filePicker');
@@ -230,170 +234,7 @@ const state = {
 
 let selectedForSync = new Set();
 
-const moduleState = {
-  order: [],
-  collapsed: new Set(),
-  sections: new Map(),
-  toolbarById: new Map(),
-};
-
-function getModuleSections() {
-  const mainEl = document.querySelector('main');
-  if (!mainEl) return [];
-  return Array.from(mainEl.querySelectorAll(':scope > section.card[id]'));
-}
-
-function persistModuleLayout() {
-  try {
-    localStorage.setItem(STORAGE_KEYS.moduleOrder, JSON.stringify(moduleState.order));
-  } catch {}
-  try {
-    localStorage.setItem(STORAGE_KEYS.moduleCollapsed, JSON.stringify(Array.from(moduleState.collapsed)));
-  } catch {}
-}
-
-function setCollapseButtonLabel(button, isCollapsed) {
-  if (!button) return;
-  button.textContent = isCollapsed ? '▸' : '▾';
-  button.title = isCollapsed ? 'Expandir mòdul' : 'Contraure mòdul';
-  button.setAttribute('aria-label', isCollapsed ? 'Expandir mòdul' : 'Contraure mòdul');
-  button.setAttribute('aria-expanded', String(!isCollapsed));
-}
-
-function refreshModuleControls() {
-  moduleState.order.forEach((id, index) => {
-    const refs = moduleState.toolbarById.get(id);
-    if (!refs) return;
-    if (refs.upBtn) refs.upBtn.disabled = index === 0;
-    if (refs.downBtn) refs.downBtn.disabled = index === moduleState.order.length - 1;
-    setCollapseButtonLabel(refs.collapseBtn, moduleState.collapsed.has(id));
-  });
-}
-
-function applyModuleCollapsedState() {
-  moduleState.sections.forEach((section, id) => {
-    section.classList.toggle('is-collapsed', moduleState.collapsed.has(id));
-  });
-  refreshModuleControls();
-}
-
-function applyModuleOrder() {
-  const mainEl = document.querySelector('main');
-  if (!mainEl) return;
-  const desired = moduleState.order.slice();
-  desired.forEach(id => {
-    const section = moduleState.sections.get(id);
-    if (section) mainEl.appendChild(section);
-  });
-  refreshModuleControls();
-}
-
-function moveModule(id, direction) {
-  const currentIndex = moduleState.order.indexOf(id);
-  if (currentIndex < 0) return;
-  const targetIndex = currentIndex + direction;
-  if (targetIndex < 0 || targetIndex >= moduleState.order.length) return;
-  const nextOrder = moduleState.order.slice();
-  const [moved] = nextOrder.splice(currentIndex, 1);
-  nextOrder.splice(targetIndex, 0, moved);
-  moduleState.order = nextOrder;
-  applyModuleOrder();
-  persistModuleLayout();
-}
-
-function toggleModuleCollapsed(id) {
-  if (moduleState.collapsed.has(id)) moduleState.collapsed.delete(id);
-  else moduleState.collapsed.add(id);
-  applyModuleCollapsedState();
-  persistModuleLayout();
-}
-
-function createModuleToolbar(section, id) {
-  const toolbar = document.createElement('div');
-  toolbar.className = 'module-toolbar';
-  toolbar.setAttribute('role', 'group');
-  toolbar.setAttribute('aria-label', 'Opcions del mòdul');
-
-  const label = document.createElement('span');
-  label.className = 'module-toolbar-label';
-  const h2 = section.querySelector(':scope > h2, :scope > .section-heading h2');
-  label.textContent = h2?.textContent?.trim() || 'Mòdul';
-
-  const upBtn = document.createElement('button');
-  upBtn.type = 'button';
-  upBtn.className = 'ghost icon-button module-toolbar-btn';
-  upBtn.textContent = '↑';
-  upBtn.title = 'Moure amunt';
-  upBtn.setAttribute('aria-label', 'Moure mòdul amunt');
-  upBtn.addEventListener('click', () => moveModule(id, -1));
-
-  const downBtn = document.createElement('button');
-  downBtn.type = 'button';
-  downBtn.className = 'ghost icon-button module-toolbar-btn';
-  downBtn.textContent = '↓';
-  downBtn.title = 'Moure avall';
-  downBtn.setAttribute('aria-label', 'Moure mòdul avall');
-  downBtn.addEventListener('click', () => moveModule(id, 1));
-
-  const collapseBtn = document.createElement('button');
-  collapseBtn.type = 'button';
-  collapseBtn.className = 'ghost icon-button module-toolbar-btn';
-  collapseBtn.addEventListener('click', () => toggleModuleCollapsed(id));
-
-  toolbar.appendChild(label);
-  toolbar.appendChild(upBtn);
-  toolbar.appendChild(downBtn);
-  toolbar.appendChild(collapseBtn);
-
-  section.prepend(toolbar);
-  moduleState.toolbarById.set(id, { upBtn, downBtn, collapseBtn });
-}
-
-function initModuleLayoutControls() {
-  const sections = getModuleSections();
-  if (!sections.length) return;
-
-  moduleState.sections.clear();
-  moduleState.toolbarById.clear();
-
-  const availableIds = sections.map(section => section.id).filter(Boolean);
-  sections.forEach(section => {
-    section.classList.add('module-card');
-    moduleState.sections.set(section.id, section);
-    createModuleToolbar(section, section.id);
-    const headingRow = section.querySelector(':scope > .section-heading');
-    const heading = section.querySelector(':scope > h2');
-    if (headingRow) headingRow.classList.add('module-keep-visible');
-    if (heading) heading.classList.add('module-keep-visible');
-  });
-
-  let storedOrder = [];
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.moduleOrder);
-    const parsed = raw ? JSON.parse(raw) : [];
-    if (Array.isArray(parsed)) storedOrder = parsed.map(String);
-  } catch {}
-  const order = storedOrder.filter(id => availableIds.includes(id));
-  availableIds.forEach(id => {
-    if (!order.includes(id)) order.push(id);
-  });
-  moduleState.order = order;
-
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.moduleCollapsed);
-    const parsed = raw ? JSON.parse(raw) : [];
-    if (Array.isArray(parsed)) {
-      moduleState.collapsed = new Set(parsed.map(String).filter(id => availableIds.includes(id)));
-    }
-  } catch {
-    moduleState.collapsed = new Set();
-  }
-
-  applyModuleOrder();
-  applyModuleCollapsedState();
-}
-
-initModuleLayoutControls();
+initModuleLayout(STORAGE_KEYS);
 
 // Estado de reproducción aleatoria
 let shuffleQueue = [];
@@ -437,47 +278,7 @@ function handlePendingPlaylistChange() {
 }
 
 // Tema: claro/oscuro con persistencia
-function applyTheme(theme) {
-  const root = document.documentElement;
-  if (theme === 'dark') {
-    root.setAttribute('data-theme', 'dark');
-  } else if (theme === 'light') {
-    root.setAttribute('data-theme', 'light');
-  } else {
-    root.removeAttribute('data-theme');
-  }
-}
-
-function getSystemPrefersDark() {
-  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-}
-
-function setThemeToggleUI(isDark) {
-  if (!themeToggle) return;
-  themeToggle.setAttribute('aria-pressed', String(isDark));
-  themeToggle.textContent = isDark ? '🌙' : '🌞';
-  themeToggle.title = isDark ? 'Tema oscuro' : 'Tema claro';
-}
-
-function initThemeFromStorage() {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEYS.theme);
-    const theme = (saved === 'dark' || saved === 'light') ? saved : null;
-    applyTheme(theme);
-    const effectiveDark = theme ? theme === 'dark' : getSystemPrefersDark();
-    setThemeToggleUI(effectiveDark);
-  } catch {}
-}
-
-initThemeFromStorage();
-
-themeToggle?.addEventListener('click', () => {
-  const isDark = themeToggle.getAttribute('aria-pressed') === 'true';
-  const next = isDark ? 'light' : 'dark';
-  applyTheme(next);
-  setThemeToggleUI(!isDark);
-  try { localStorage.setItem(STORAGE_KEYS.theme, next); } catch {}
-});
+initTheme({ toggle: themeToggle, storageKey: STORAGE_KEYS.theme });
 
 // Tiempo transcurrido / restante
 function setTimeModeToggleUI(mode) {
@@ -642,7 +443,6 @@ const waveformCache = new Map();
 // Prefetch de siguiente pista remota
 let lastPrefetchForTrackId = null;
 let storageStatsTimer = null;
-let mediaSessionSetup = false;
 
 const CROSS_FADE_MIN = 0.2;
 const WAVEFORM_SAMPLES = 800;
@@ -4934,144 +4734,6 @@ function getPlaceholderCover(size = 72) {
   _placeholderCoverCache.set(size, result);
   return result;
 }
-function readSynchsafeInt(bytes, offset) {
-  return (
-    (bytes[offset] & 0x7f) << 21 |
-    (bytes[offset + 1] & 0x7f) << 14 |
-    (bytes[offset + 2] & 0x7f) << 7 |
-    (bytes[offset + 3] & 0x7f)
-  );
-}
-
-function readUInt32BE(bytes, offset) {
-  return (bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | (bytes[offset + 3]);
-}
-
-function readUntilNull(bytes, offset, encodingByte) {
-  // encoding 0/3: ISO-8859-1/UTF-8 null-terminated with 0x00
-  // encoding 1/2: UTF-16 with BOM/BE, null as 0x00 0x00 (we skip properly by searching for double zero)
-  if (encodingByte === 1 || encodingByte === 2) {
-    for (let i = offset; i + 1 < bytes.length; i += 2) {
-      if (bytes[i] === 0 && bytes[i + 1] === 0) {
-        return { end: i + 2 };
-      }
-    }
-    return { end: bytes.length };
-  }
-  for (let i = offset; i < bytes.length; i += 1) {
-    if (bytes[i] === 0) return { end: i + 1 };
-  }
-  return { end: bytes.length };
-}
-
-function extractCoverArtFromArrayBuffer(arrayBuffer) {
-  try {
-    const bytes = new Uint8Array(arrayBuffer);
-    if (bytes.length < 10) return null;
-    // ID3v2 at start
-    if (bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) {
-      // Try ID3v2.2 'PIC' or skip
-      return null;
-    }
-    const ver = bytes[3]; // 3 for v2.3, 4 for v2.4
-    const flags = bytes[5];
-    const tagSize = readSynchsafeInt(bytes, 6) + 10;
-    let offset = 10;
-    if (flags & 0x40) {
-      // Extended header present
-      if (ver === 4) {
-        const extSize = readSynchsafeInt(bytes, offset);
-        offset += 4 + extSize;
-      } else {
-        const extSize = readUInt32BE(bytes, offset);
-        offset += 4 + extSize;
-      }
-    }
-    while (offset + 10 <= bytes.length && offset < tagSize) {
-      const frameId = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
-      let frameSize = ver === 4 ? readSynchsafeInt(bytes, offset + 4) : readUInt32BE(bytes, offset + 4);
-      const frameFlags = (bytes[offset + 8] << 8) | bytes[offset + 9];
-      offset += 10;
-      if (!frameId.trim() || frameSize <= 0) break;
-      if (offset + frameSize > bytes.length) break;
-      if (frameId === 'APIC') {
-        const enc = bytes[offset];
-        let i = offset + 1;
-        // MIME type null-terminated
-        const mimeEnd = readUntilNull(bytes, i, 0).end; // MIME is ISO-8859-1
-        const mime = new TextDecoder('iso-8859-1', { fatal: false }).decode(bytes.slice(i, mimeEnd - 1)) || 'image/jpeg';
-        i = mimeEnd;
-        // Picture type
-        const picType = bytes[i];
-        i += 1;
-        // Description (encoding dependent)
-        const descEnd = readUntilNull(bytes, i, enc).end;
-        i = descEnd;
-        // The rest is image data
-        const imgBytes = bytes.slice(i, offset + frameSize);
-        const blob = new Blob([imgBytes], { type: mime || 'image/jpeg' });
-        return { mimeType: blob.type, blob };
-      }
-      offset += frameSize;
-    }
-  } catch (e) {
-    // ignore parsing errors
-  }
-  return null;
-}
-
-// ========== ID3 text (TIT2/TPE1/TALB) ==========
-function decodeId3Text(bytes, offset, size) {
-  if (size <= 1) return '';
-  const enc = bytes[offset];
-  const body = bytes.slice(offset + 1, offset + size);
-  let label = 'iso-8859-1';
-  if (enc === 1) label = 'utf-16';
-  else if (enc === 2) label = 'utf-16be';
-  else if (enc === 3) label = 'utf-8';
-  let text = '';
-  try { text = new TextDecoder(label, { fatal: false }).decode(body); } catch {}
-  return (text || '').replace(/\u0000+/g, '').trim();
-}
-
-function extractId3TextFrames(arrayBuffer) {
-  try {
-    const bytes = new Uint8Array(arrayBuffer);
-    if (bytes.length < 10) return null;
-    if (bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) return null;
-    const ver = bytes[3];
-    const flags = bytes[5];
-    const tagSize = readSynchsafeInt(bytes, 6) + 10;
-    let offset = 10;
-    if (flags & 0x40) {
-      if (ver === 4) {
-        const extSize = readSynchsafeInt(bytes, offset);
-        offset += 4 + extSize;
-      } else {
-        const extSize = readUInt32BE(bytes, offset);
-        offset += 4 + extSize;
-      }
-    }
-    const out = { title: '', artist: '', album: '' };
-    while (offset + 10 <= bytes.length && offset < tagSize) {
-      const frameId = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
-      let frameSize = ver === 4 ? readSynchsafeInt(bytes, offset + 4) : readUInt32BE(bytes, offset + 4);
-      offset += 10;
-      if (!frameId.trim() || frameSize <= 0) break;
-      if (offset + frameSize > bytes.length) break;
-      if (frameId === 'TIT2' || frameId === 'TPE1' || frameId === 'TALB') {
-        const val = decodeId3Text(bytes, offset, frameSize);
-        if (frameId === 'TIT2' && val) out.title = val;
-        if (frameId === 'TPE1' && val) out.artist = val;
-        if (frameId === 'TALB' && val) out.album = val;
-      }
-      offset += frameSize;
-    }
-    return out;
-  } catch {
-    return null;
-  }
-}
 
 async function ensureCoverArt(track) {
   try {
@@ -5314,187 +4976,24 @@ function updatePagerUI() {
 }
 
 // === Media Session API integration (lock screen / notifications) ===
-function hasMediaSession() {
-  return typeof navigator !== 'undefined' && 'mediaSession' in navigator;
-}
-
-function setupMediaSession() {
-  if (!hasMediaSession() || mediaSessionSetup) return;
-  mediaSessionSetup = true;
-  const ms = navigator.mediaSession;
-  
-  console.log('🎵 Configurando Media Session para controles en segundo plano');
-  
-  // Controles básicos
-  try { ms.setActionHandler('play', () => handleMediaPlay()); } catch {}
-  try { ms.setActionHandler('pause', () => handleMediaPause()); } catch {}
-  try { ms.setActionHandler('stop', () => stopPlayback()); } catch {}
-  
-  // Navegación de pistas
-  try { 
-    ms.setActionHandler('previoustrack', () => { 
-      console.log('🎵 Media Session: Pista anterior');
-      const i = getPrevIndex(); 
-      if (i !== -1) playTrack(i).catch(console.error); 
-    }); 
-  } catch {}
-  try { 
-    ms.setActionHandler('nexttrack', () => { 
-      console.log('🎵 Media Session: Siguiente pista');
-      const i = getNextIndex(); 
-      if (i !== -1) playTrack(i).catch(console.error); 
-    }); 
-  } catch {}
-  
-  // Controles de búsqueda (seeking)
-  try { ms.setActionHandler('seekbackward', (details) => {
-    console.log('🎵 Media Session: Retroceder', details?.seekOffset || 10, 's');
-    seekRelative(-(details?.seekOffset || 10));
-  }); } catch {}
-  try { ms.setActionHandler('seekforward', (details) => {
-    console.log('🎵 Media Session: Avanzar', details?.seekOffset || 10, 's');
-    seekRelative(+(details?.seekOffset || 10));
-  }); } catch {}
-  try { ms.setActionHandler('seekto', (details) => {
-    console.log('🎵 Media Session: Buscar a', details?.seekTime, 's');
-    seekTo(details?.seekTime);
-  }); } catch {}
-  
-  // Controles adicionales para mejor experiencia en tablet
-  try { 
-    ms.setActionHandler('skipad', () => {
-      console.log('🎵 Media Session: Saltar anuncio (próxima pista)');
-      const i = getNextIndex(); 
-      if (i !== -1) playTrack(i).catch(console.error);
-    }); 
-  } catch {}
-}
-
-function handleMediaPlay() {
-  if (state.currentIndex === -1) {
-    const start = getNextIndex();
-    if (start !== -1) {
-      playTrack(start).catch(console.error);
-    }
-    return;
-  }
-  const p = players[activePlayerIndex];
-  if (!p) return;
-  ensureContextRunning()
-    .then(() => p.audio.play())
-    .then(() => {
-      state.isPlaying = true;
-      scheduleAutoAdvance(p, state.currentIndex);
-      updateControls();
-      updateMediaSessionPlaybackState();
-    })
-    .catch(console.error);
-}
-
-function handleMediaPause() {
-  const p = players[activePlayerIndex];
-  if (!p) return;
-  p.audio.pause();
-  state.isPlaying = false;
-  cancelAutoAdvance(p);
-  updateControls();
-  updateMediaSessionPlaybackState();
-}
-
-function seekRelative(seconds) {
-  const p = players[activePlayerIndex];
-  if (!p) return;
-  if (!Number.isFinite(p.audio.currentTime)) return;
-  const dur = Number.isFinite(p.audio.duration) ? p.audio.duration : 0;
-  const next = Math.max(0, Math.min(dur || Infinity, (p.audio.currentTime || 0) + (Number(seconds) || 0)));
-  p.audio.currentTime = next;
-  updateMediaSessionPosition(p);
-}
-
-function seekTo(position) {
-  const p = players[activePlayerIndex];
-  if (!p || !Number.isFinite(position)) return;
-  const dur = Number.isFinite(p.audio.duration) ? p.audio.duration : 0;
-  const pos = Math.max(0, Math.min(dur || Infinity, Number(position)));
-  p.audio.currentTime = pos;
-  updateMediaSessionPosition(p);
-}
-
-function updateMediaSessionMetadata(track) {
-  if (!hasMediaSession()) return;
-  const t = track || state.tracks[state.currentIndex] || null;
-  if (!t) {
-    try { 
-      navigator.mediaSession.metadata = null; 
-      console.log('🎵 Media Session: Metadatos limpiados');
-    } catch {}
-    return;
-  }
-  
-  // Preparar artwork con múltiples tamaños para mejor compatibilidad
-  const artwork = [];
-  if (t.coverUrl) {
-    artwork.push({ src: t.coverUrl, sizes: '512x512', type: 'image/png' });
-    artwork.push({ src: t.coverUrl, sizes: '256x256', type: 'image/png' });
-  }
-  // Fallback a iconos de la app con múltiples tamaños
-  artwork.push({ src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' });
-  artwork.push({ src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png' });
-  artwork.push({ src: 'icons/icon-192.png', sizes: '96x96', type: 'image/png' });
-  
-  const trackTitle = getCleanTrackName(t) || 'Pista';
-  const trackArtist = getTrackArtist(t) || 'Artista Desconocido';
-  const trackAlbum = (() => {
-    if (!t.album) return 'EduMix';
-    try { return applySpanishHeuristics(repairMojibake(String(t.album))).trim() || 'EduMix'; }
-    catch { return String(t.album) || 'EduMix'; }
-  })();
-  
-  try {
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: trackTitle,
-      artist: trackArtist,
-      album: trackAlbum,
-      artwork,
-    });
-    console.log('🎵 Media Session: Metadatos actualizados -', trackTitle, 'por', trackArtist);
-  } catch (error) {
-    console.warn('Error actualizando metadatos Media Session:', error);
-  }
-}
-
-function updateMediaSessionPlaybackState() {
-  if (!hasMediaSession()) return;
-  try {
-    if (state.currentIndex === -1) {
-      navigator.mediaSession.playbackState = 'none';
-    } else {
-      navigator.mediaSession.playbackState = state.isPlaying ? 'playing' : 'paused';
-    }
-  } catch {}
-}
-
-function updateMediaSessionPosition(player) {
-  if (!hasMediaSession() || typeof navigator.mediaSession.setPositionState !== 'function') return;
-  const p = player || players[activePlayerIndex];
-  if (!p || !p.audio) return;
-  
-  const duration = Number.isFinite(p.audio.duration) ? p.audio.duration : 0;
-  const position = Math.max(0, Number(p.audio.currentTime) || 0);
-  const playbackRate = Number(state.playbackRate) || 1;
-  
-  if (!duration || position > duration) return;
-  
-  try {
-    navigator.mediaSession.setPositionState({
-      duration: duration,
-      playbackRate: playbackRate,
-      position: position,
-    });
-  } catch (error) {
-    console.warn('Error actualizando posición Media Session:', error);
-  }
-}
+const {
+  setupMediaSession,
+  updateMediaSessionMetadata,
+  updateMediaSessionPlaybackState,
+  updateMediaSessionPosition,
+} = createMediaSession({
+  state,
+  players,
+  getActivePlayerIndex: () => activePlayerIndex,
+  getPrevIndex,
+  getNextIndex,
+  playTrack,
+  stopPlayback,
+  ensureContextRunning,
+  scheduleAutoAdvance,
+  cancelAutoAdvance,
+  updateControls,
+});
 
 function updateSpeedUI() {
   const rate = Number(state.playbackRate) || 1;

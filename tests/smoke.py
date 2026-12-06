@@ -48,6 +48,17 @@ def main():
         page.goto(url)
         page.wait_for_selector('#togglePlay')
 
+        # Tema y barra de módulos
+        page.click('#themeToggle')
+        check(page.evaluate("document.documentElement.getAttribute('data-theme')") in ('dark', 'light'), 'cambio de tema')
+        page.evaluate("localStorage.removeItem('edumix-theme')")
+        n_toolbars = page.locator('.module-toolbar').count()
+        check(n_toolbars >= 3, f'barras de módulos ({n_toolbars})')
+        first_collapse = page.locator('.module-toolbar-btn').nth(2)
+        first_collapse.click()
+        check(page.locator('section.module-card.is-collapsed').count() == 1, 'plegar un módulo')
+        first_collapse.click()
+
         # Listas: crear y renombrar
         page.click('#newPlaylist')
         page.fill('#appDialogInput', 'Prueba smoke')
@@ -69,6 +80,8 @@ def main():
         page.click('#togglePlay')
         page.wait_for_function("document.getElementById('togglePlay').textContent === 'Pausar'", timeout=10000)
         check(True, 'reproducir')
+        title = page.evaluate("navigator.mediaSession.metadata && navigator.mediaSession.metadata.title")
+        check(title == 'tono de prueba', f'Media Session con el título de la pista ({title!r})')
         page.wait_for_timeout(7500)
         page.click('#togglePlay')
         page.evaluate("window.dispatchEvent(new Event('pagehide'))")

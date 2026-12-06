@@ -6,6 +6,7 @@ import { findDuplicateTracks } from '../modules/duplicate-detector.js';
 import { trackExistsInPlaylist, countTrackReferencesInManualPlaylists, countDropboxPathReferences } from '../modules/track-utils.js';
 import { isResumable, saveResume, loadResume, clearResume, formatResumeTime, RESUME_KEY } from '../modules/resume-position.js';
 import { createSleepTimer, formatRemaining } from '../modules/sleep-timer.js';
+import { extractId3TextFrames } from '../modules/id3.js';
 import { formatDuration, getCleanTrackName, getTrackArtist, getTrackDisplayTitle, repairMojibake, applySpanishHeuristics, maybeInferArtistFromName } from '../modules/track-display.js';
 
 function fakeStorage() {
@@ -181,4 +182,19 @@ test('track-display: artista y título mostrado', () => {
   assert.equal(maybeInferArtistFromName(t), true);
   assert.equal(t.artist, 'Ana');
   assert.equal(t.name, 'Hola');
+});
+
+function id3Frame(id, text) {
+  const body = [3, ...Buffer.from(text, 'utf8')]; // codificación 3 = UTF-8
+  const size = body.length;
+  return [...Buffer.from(id), 0, 0, 0, size, 0, 0, ...body];
+}
+
+test('id3: lee título, artista y álbum (ID3v2.3)', () => {
+  const frames = [...id3Frame('TIT2', 'Canción'), ...id3Frame('TPE1', 'Ana'), ...id3Frame('TALB', 'Disco')];
+  const size = frames.length;
+  const header = [0x49, 0x44, 0x33, 3, 0, 0, 0, 0, (size >> 7) & 0x7f, size & 0x7f];
+  const buf = new Uint8Array([...header, ...frames]).buffer;
+  assert.deepEqual(extractId3TextFrames(buf), { title: 'Canción', artist: 'Ana', album: 'Disco' });
+  assert.equal(extractId3TextFrames(new Uint8Array(20).buffer), null);
 });
