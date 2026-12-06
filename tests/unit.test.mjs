@@ -362,3 +362,68 @@ test('local-persistence: el escritor agrupa llamadas y permite forzar', () => {
   assert.equal(writes, 2);
   assert.equal(timers.filter(t => !t.off).length, 0);
 });
+
+import { createPlaybackOrder } from '../modules/playback-order.js';
+
+function orderFixture(n, extra = {}) {
+  const state = { tracks: Array.from({ length: n }, (_, i) => ({ id: `t${i}` })), currentIndex: -1, shuffle: false, autoLoop: false, ...extra };
+  let seed = 7;
+  const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  return { state, order: createPlaybackOrder({ state, random }) };
+}
+
+test('playback-order: orden lineal, final de lista y anterior', () => {
+  const { state, order } = orderFixture(3);
+  assert.equal(order.getStartIndex(), 0);
+  state.currentIndex = 0;
+  assert.equal(order.getNextIndex(), 1);
+  state.currentIndex = 2;
+  assert.equal(order.getNextIndex(), -1);
+  assert.equal(order.getPrevIndex(), 1);
+  state.currentIndex = 0;
+  assert.equal(order.getPrevIndex(), -1);
+});
+
+test('playback-order: el bucle repite la pista actual', () => {
+  const { state, order } = orderFixture(3, { autoLoop: true, currentIndex: 1 });
+  assert.equal(order.getNextIndex(), 1);
+  assert.equal(order.peekNextIndex(), 1);
+});
+
+test('playback-order: aleatorio recorre todas las pistas sin repetir y rehace la cola', () => {
+  const { state, order } = orderFixture(5, { shuffle: true, currentIndex: 0 });
+  order.setShuffle(true);
+  const seen = [0];
+  for (let k = 0; k < 4; k += 1) {
+    const next = order.getNextIndex();
+    assert.ok(!seen.includes(next), `repetida ${next}`);
+    seen.push(next);
+    state.currentIndex = next;
+    order.markPlayed(next);
+  }
+  assert.equal(new Set(seen).size, 5);
+  // cola agotada: se reconstruye sin incluir la actual
+  const again = order.getNextIndex();
+  assert.notEqual(again, state.currentIndex);
+  assert.ok(again >= 0 && again < 5);
+});
+
+test('playback-order: peek no consume y prev recorre el historial del aleatorio', () => {
+  const { state, order } = orderFixture(4, { shuffle: true, currentIndex: 0 });
+  order.setShuffle(true);
+  const peeked = order.peekNextIndex();
+  assert.equal(order.getNextIndex(), peeked);
+  assert.equal(order.hasHistory(), true);
+  state.currentIndex = peeked;
+  assert.equal(order.getPrevIndex(), 0);
+  assert.equal(order.hasHistory(), false);
+  assert.equal(order.getPrevIndex(), -1);
+});
+
+test('playback-order: una sola pista en aleatorio y reset', () => {
+  const { state, order } = orderFixture(1, { shuffle: true, currentIndex: 0 });
+  assert.equal(order.getNextIndex(), -1);
+  assert.equal(order.getStartIndex(), 0);
+  order.reset();
+  assert.equal(order.hasHistory(), false);
+});

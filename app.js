@@ -21,6 +21,7 @@ import { createMediaSession } from './modules/media-session.js';
 import { createMetadataLookup } from './modules/metadata-lookup.js';
 import { createPlaylistState } from './modules/playlist-state.js';
 import { buildPlaylistSnapshot, parseSnapshotPlaylists, createDebouncedWriter } from './modules/local-persistence.js';
+import { createPlaybackOrder } from './modules/playback-order.js';
 
 const playlistEl = document.getElementById('playlist');
 const filePicker = document.getElementById('filePicker');
@@ -252,14 +253,14 @@ const {
   renderPlaylistPicker,
   schedulePlaylistRender,
   updateControls,
-  resetShuffleState: () => { shuffleQueue = []; shuffleHistory = []; },
+  resetShuffleState: () => order.reset(),
 });
 
 initModuleLayout(STORAGE_KEYS);
 
 // Estado de reproducción aleatoria
-let shuffleQueue = [];
-let shuffleHistory = [];
+const order = createPlaybackOrder({ state });
+const { getStartIndex, getNextIndex, getPrevIndex, peekNextIndex } = order;
 let searchDebounce = null;
 
 // Estado para manejo de cambio de playlist durante reproducción
@@ -379,8 +380,7 @@ timeModeToggle?.addEventListener('click', () => {
 });
 
 function invalidateShuffle() {
-  shuffleQueue = [];
-  shuffleHistory = [];
+  order.reset();
 }
 
 let audioContext = null;
@@ -584,69 +584,6 @@ function renderPlaylistPicker() {
   if (minRatingSelect) {
     minRatingSelect.value = String(state.viewMinRating || 0);
   }
-}
-
-function buildShuffledIndices(excludeIndex = -1) {
-  const indices = state.tracks.map((_, i) => i).filter(i => i !== excludeIndex);
-  for (let i = indices.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [indices[i], indices[j]] = [indices[j], indices[i]];
-  }
-  return indices;
-}
-
-function ensureShuffleQueue() {
-  if (!state.shuffle) return;
-  const valid = shuffleQueue.every(i => i >= 0 && i < state.tracks.length);
-  if (!valid || shuffleQueue.length === 0) {
-    shuffleQueue = buildShuffledIndices(state.currentIndex);
-  }
-}
-
-function getStartIndex() {
-  if (!state.shuffle) return 0;
-  if (state.tracks.length <= 1) return 0;
-  const candidates = buildShuffledIndices(-1);
-  return candidates[0] ?? 0;
-}
-
-function getNextIndex() {
-  if (state.autoLoop && state.currentIndex !== -1) {
-    return state.currentIndex;
-  }
-  if (!state.shuffle) {
-    const next = state.currentIndex + 1;
-    return next < state.tracks.length ? next : -1;
-  }
-  ensureShuffleQueue();
-  const next = shuffleQueue.shift();
-  if (typeof next === 'number') {
-    if (state.currentIndex !== -1) {
-      shuffleHistory.push(state.currentIndex);
-    }
-    return next;
-  }
-  // Si no hay siguiente y hay más de una pista, reconstruir excluyendo la actual
-  if (state.tracks.length > 1) {
-    shuffleQueue = buildShuffledIndices(state.currentIndex);
-    const n = shuffleQueue.shift();
-    if (typeof n === 'number') {
-      if (state.currentIndex !== -1) {
-        shuffleHistory.push(state.currentIndex);
-      }
-      return n;
-    }
-  }
-  return -1;
-}
-
-function getPrevIndex() {
-  if (!state.shuffle) {
-    const prev = state.currentIndex - 1;
-    return prev >= 0 ? prev : -1;
-  }
-  const prev = shuffleHistory.pop();
-  return typeof prev === 'number' ? prev : -1;
 }
 
 function setActivePlaylist(id) {
@@ -1421,24 +1358,6 @@ function scheduleWaveformGeneration(track) {
   return waveformUi.scheduleWaveformGeneration(track);
 }
 
-function peekNextIndex() {
-  if (state.autoLoop && state.currentIndex !== -1) {
-    return state.currentIndex;
-  }
-  if (!state.shuffle) {
-    const next = state.currentIndex + 1;
-    return next < state.tracks.length ? next : -1;
-  }
-  // Aleatorio: miramos sin consumir la cola
-  ensureShuffleQueue();
-  if (shuffleQueue && shuffleQueue.length) {
-    return shuffleQueue[0];
-  }
-  // Si la cola está vacía, simulamos sin consumir
-  const simulated = buildShuffledIndices(state.currentIndex);
-  return simulated[0] ?? -1;
-}
-
 function maybePrefetchNext() {
   try {
     const nextIdx = peekNextIndex();
@@ -2117,13 +2036,7 @@ deletePlaylistBtn?.addEventListener('click', () => {
 
 shuffleToggleBtn?.addEventListener('click', () => {
   state.shuffle = !state.shuffle;
-  if (state.shuffle) {
-    shuffleQueue = buildShuffledIndices(state.currentIndex);
-    shuffleHistory = [];
-  } else {
-    shuffleQueue = [];
-    shuffleHistory = [];
-  }
+  order.setShuffle(state.shuffle);
   updateControls();
   persistLocalPlaylist();
 });
@@ -3449,7 +3362,7 @@ async function playTrack(index, options = {}) {
   state.isPlaying = true;
   if (state.shuffle) {
     // Modo sin repetición: elimina la pista actual de la cola restante
-    shuffleQueue = (shuffleQueue || []).filter(i => i !== index);
+    order.markPlayed(index);
   }
   updateNowPlaying();
   renderPlaylist();
@@ -3609,7 +3522,7 @@ function updateControls() {
     togglePlayBtn.classList.remove('is-loading');
   }
   if (state.shuffle) {
-    prevTrackBtn.disabled = shuffleHistory.length === 0;
+    prevTrackBtn.disabled = !order.hasHistory();
     nextTrackBtn.disabled = state.tracks.length <= 1;
   } else {
     prevTrackBtn.disabled = state.currentIndex <= 0;

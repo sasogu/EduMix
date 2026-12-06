@@ -1,0 +1,108 @@
+// Orden de reproducción: siguiente / anterior / inicio, aleatorio sin repetición e historial.
+// Lógica pura sobre `state` (tracks, currentIndex, shuffle, autoLoop); sin DOM ni audio.
+export function createPlaybackOrder({ state, random = Math.random }) {
+  let shuffleQueue = [];
+  let shuffleHistory = [];
+
+  function reset() {
+    shuffleQueue = [];
+    shuffleHistory = [];
+  }
+
+  function buildShuffledIndices(excludeIndex = -1) {
+    const indices = state.tracks.map((_, i) => i).filter(i => i !== excludeIndex);
+    for (let i = indices.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(random() * (i + 1));
+      [indices[i], indices[j]] = [indices[j], indices[i]];
+    }
+    return indices;
+  }
+
+  function ensureShuffleQueue() {
+    if (!state.shuffle) return;
+    const valid = shuffleQueue.every(i => i >= 0 && i < state.tracks.length);
+    if (!valid || shuffleQueue.length === 0) {
+      shuffleQueue = buildShuffledIndices(state.currentIndex);
+    }
+  }
+
+  // Al activar/desactivar el aleatorio
+  function setShuffle(enabled) {
+    shuffleHistory = [];
+    shuffleQueue = enabled ? buildShuffledIndices(state.currentIndex) : [];
+  }
+
+  // Modo sin repetición: quita la pista que empieza a sonar de la cola restante
+  function markPlayed(index) {
+    shuffleQueue = shuffleQueue.filter(i => i !== index);
+  }
+
+  function getStartIndex() {
+    if (!state.shuffle) return 0;
+    if (state.tracks.length <= 1) return 0;
+    const candidates = buildShuffledIndices(-1);
+    return candidates[0] ?? 0;
+  }
+
+  function getNextIndex() {
+    if (state.autoLoop && state.currentIndex !== -1) {
+      return state.currentIndex;
+    }
+    if (!state.shuffle) {
+      const next = state.currentIndex + 1;
+      return next < state.tracks.length ? next : -1;
+    }
+    ensureShuffleQueue();
+    const next = shuffleQueue.shift();
+    if (typeof next === 'number') {
+      if (state.currentIndex !== -1) shuffleHistory.push(state.currentIndex);
+      return next;
+    }
+    // Sin siguiente y con más de una pista: reconstruir excluyendo la actual
+    if (state.tracks.length > 1) {
+      shuffleQueue = buildShuffledIndices(state.currentIndex);
+      const n = shuffleQueue.shift();
+      if (typeof n === 'number') {
+        if (state.currentIndex !== -1) shuffleHistory.push(state.currentIndex);
+        return n;
+      }
+    }
+    return -1;
+  }
+
+  // Igual que getNextIndex, pero sin consumir la cola (para precargar)
+  function peekNextIndex() {
+    if (state.autoLoop && state.currentIndex !== -1) {
+      return state.currentIndex;
+    }
+    if (!state.shuffle) {
+      const next = state.currentIndex + 1;
+      return next < state.tracks.length ? next : -1;
+    }
+    ensureShuffleQueue();
+    if (shuffleQueue.length) return shuffleQueue[0];
+    const simulated = buildShuffledIndices(state.currentIndex);
+    return simulated[0] ?? -1;
+  }
+
+  function getPrevIndex() {
+    if (!state.shuffle) {
+      const prev = state.currentIndex - 1;
+      return prev >= 0 ? prev : -1;
+    }
+    const prev = shuffleHistory.pop();
+    return typeof prev === 'number' ? prev : -1;
+  }
+
+  return {
+    reset,
+    markPlayed,
+    setShuffle,
+    buildShuffledIndices,
+    getStartIndex,
+    getNextIndex,
+    peekNextIndex,
+    getPrevIndex,
+    hasHistory: () => shuffleHistory.length > 0,
+  };
+}
