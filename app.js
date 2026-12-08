@@ -2399,6 +2399,7 @@ togglePlayBtn?.addEventListener('click', () => {
   }
   const currentPlayer = players[activePlayerIndex];
   if (state.isPlaying) {
+    persistAudiobookProgress(currentPlayer, { force: true });
     currentPlayer.audio.pause();
     state.isPlaying = false;
     cancelAutoAdvance(currentPlayer);
@@ -3228,6 +3229,8 @@ async function playTrack(index, options = {}) {
   // Política "subir al reproducir" eliminada: solo sincronización manual
   // Marca como reproducida para permitir descargas/forma de onda bajo política "solo al reproducir"
   track._hasPlayed = true;
+  // Guarda la posición exacta de la pista que se abandona (antes de cambiar el estado)
+  try { const cur = players[activePlayerIndex]; if (cur && state.currentIndex !== -1) persistAudiobookProgress(cur, { force: true }); } catch {}
   const bookId = getActivePlaylist()?.isAudiobook ? state.activePlaylistId : null;
   const { fade: fadeOption = true, fadeDurationOverride, auto = false } = options;
   // Audiolibro: sin fundido entre capítulos y reanuda desde la posición guardada del capítulo
@@ -3461,6 +3464,7 @@ async function playTrack(index, options = {}) {
 }
 
 function stopPlayback(options = {}) {
+  try { const cur = players[activePlayerIndex]; if (cur) persistAudiobookProgress(cur, { force: true }); } catch {}
   const { skipPlaylistRender = false, skipControlsUpdate = false } = options || {};
   
   // Limpiar cambio de playlist pendiente
