@@ -21,7 +21,7 @@ export function createTrackDataHelpers(deps) {
               'normalizationGain', 'size', 'lastModified',
               'dropboxPath', 'dropboxRev', 'dropboxSize', 'dropboxUpdatedAt',
               'webdavPath', 'webdavEtag', 'webdavSize', 'webdavUpdatedAt',
-              'waveformStatus',
+              'waveformStatus', 'chapters',
             ];
             for (const f of fields) {
               if (track[f] !== undefined) existing[f] = track[f];
@@ -60,6 +60,7 @@ export function createTrackDataHelpers(deps) {
       webdavSize: track.webdavSize ?? null,
       webdavUpdatedAt: track.webdavUpdatedAt ?? null,
       waveformStatus: track.waveformStatus ?? null,
+      chapters: Array.isArray(track.chapters) ? track.chapters : null,
     };
   }
 
@@ -87,6 +88,7 @@ export function createTrackDataHelpers(deps) {
       webdavSize: track.webdavSize ?? null,
       webdavUpdatedAt: track.webdavUpdatedAt ?? null,
       waveformStatus: track.waveformStatus ?? null,
+      chapters: Array.isArray(track.chapters) ? track.chapters : null,
     };
   }
 
@@ -119,6 +121,7 @@ export function createTrackDataHelpers(deps) {
       webdavUpdatedAt: entry.webdavUpdatedAt ?? null,
       waveform: null,
       waveformStatus: entry.waveformStatus ?? null,
+      chapters: Array.isArray(entry.chapters) ? entry.chapters : null,
       urlExpiresAt: 0,
       isRemote: Boolean(entry.dropboxPath || entry.webdavPath),
     };

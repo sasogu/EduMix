@@ -10,7 +10,7 @@ export function createPlaylistState({
   resetShuffleState,
 }) {
   function createPlaylistObject(name, tracks = [], options = {}) {
-    const { id = generateId('pl'), isAuto = false, autoType = null } = options || {};
+    const { id = generateId('pl'), isAuto = false, autoType = null, isAudiobook = false } = options || {};
     return {
       id,
       name: name || 'Lista',
@@ -18,6 +18,7 @@ export function createPlaylistState({
       updatedAt: Date.now(),
       isAuto: Boolean(isAuto),
       autoType: autoType || null,
+      isAudiobook: Boolean(isAudiobook),
     };
   }
 

@@ -1,6 +1,9 @@
 // Orden de reproducción: siguiente / anterior / inicio, aleatorio sin repetición e historial.
 // Lógica pura sobre `state` (tracks, currentIndex, shuffle, autoLoop); sin DOM ni audio.
-export function createPlaybackOrder({ state, queue = null, random = Math.random }) {
+export function createPlaybackOrder({ state, queue = null, random = Math.random, isSequential = () => false }) {
+  // Audiollibre: siempre en orden, sin aleatorio ni bucle de pista
+  const shuffleOn = () => Boolean(state.shuffle) && !isSequential();
+  const loopOn = () => Boolean(state.autoLoop) && !isSequential();
   const resolveId = id => state.tracks.findIndex(t => t?.id === id);
   let shuffleQueue = [];
   let shuffleHistory = [];
@@ -20,7 +23,7 @@ export function createPlaybackOrder({ state, queue = null, random = Math.random 
   }
 
   function ensureShuffleQueue() {
-    if (!state.shuffle) return;
+    if (!shuffleOn()) return;
     const valid = shuffleQueue.every(i => i >= 0 && i < state.tracks.length);
     if (!valid || shuffleQueue.length === 0) {
       shuffleQueue = buildShuffledIndices(state.currentIndex);
@@ -39,7 +42,7 @@ export function createPlaybackOrder({ state, queue = null, random = Math.random 
   }
 
   function getStartIndex() {
-    if (!state.shuffle) return 0;
+    if (!shuffleOn()) return 0;
     if (state.tracks.length <= 1) return 0;
     const candidates = buildShuffledIndices(-1);
     return candidates[0] ?? 0;
@@ -49,13 +52,13 @@ export function createPlaybackOrder({ state, queue = null, random = Math.random 
     // La cola manual tiene prioridad sobre el bucle, el aleatorio y el orden de la lista
     const queued = queue ? queue.takeNext(resolveId) : -1;
     if (queued !== -1) {
-      if (state.shuffle && state.currentIndex !== -1) shuffleHistory.push(state.currentIndex);
+      if (shuffleOn() && state.currentIndex !== -1) shuffleHistory.push(state.currentIndex);
       return queued;
     }
-    if (state.autoLoop && state.currentIndex !== -1) {
+    if (loopOn() && state.currentIndex !== -1) {
       return state.currentIndex;
     }
-    if (!state.shuffle) {
+    if (!shuffleOn()) {
       const next = state.currentIndex + 1;
       return next < state.tracks.length ? next : -1;
     }
@@ -81,10 +84,10 @@ export function createPlaybackOrder({ state, queue = null, random = Math.random 
   function peekNextIndex() {
     const queued = queue ? queue.peekNext(resolveId) : -1;
     if (queued !== -1) return queued;
-    if (state.autoLoop && state.currentIndex !== -1) {
+    if (loopOn() && state.currentIndex !== -1) {
       return state.currentIndex;
     }
-    if (!state.shuffle) {
+    if (!shuffleOn()) {
       const next = state.currentIndex + 1;
       return next < state.tracks.length ? next : -1;
     }
@@ -95,7 +98,7 @@ export function createPlaybackOrder({ state, queue = null, random = Math.random 
   }
 
   function getPrevIndex() {
-    if (!state.shuffle) {
+    if (!shuffleOn()) {
       const prev = state.currentIndex - 1;
       return prev >= 0 ? prev : -1;
     }

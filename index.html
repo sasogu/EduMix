@@ -46,9 +46,24 @@
         <button id="prevTrack" class="ghost">◀︎</button>
         <button id="togglePlay" disabled>Reproducir</button>
         <button id="nextTrack" class="ghost">▶︎</button>
+        <button id="skipBack" class="ghost" hidden title="Retroceder 15 s" aria-label="Retroceder 15 segundos">⟲ 15</button>
+        <button id="skipForward" class="ghost" hidden title="Avanzar 30 s" aria-label="Avanzar 30 segundos">30 ⟳</button>
+        <button id="addBookmark" class="ghost icon-button" hidden title="Añadir marcador aquí" aria-label="Añadir marcador">🔖</button>
         <button id="shuffleToggle" class="ghost icon-button" title="Reproducción aleatoria" aria-label="Reproducción aleatoria" aria-pressed="false">🔀</button>
       </div>
       
+      <div id="audiobookPanel" class="audiobook-panel" hidden>
+        <div id="audiobookSummary" class="audiobook-summary" aria-live="polite"></div>
+        <details id="bookmarksDetails">
+          <summary>🔖 Marcadores (<span id="bookmarksCount">0</span>)</summary>
+          <ul id="bookmarksList" class="bookmarks-list"></ul>
+        </details>
+        <details id="chaptersDetails" hidden>
+          <summary>📑 Capítulos (<span id="chaptersCount">0</span>)</summary>
+          <ul id="chaptersList" class="bookmarks-list"></ul>
+        </details>
+      </div>
+
       <!-- Nueva barra de progreso simple -->
       <div class="progress-bar-container" id="progressBarContainer">
         <div class="progress-bar" id="progressBar">
@@ -134,6 +149,7 @@
             </button>
             <div class="playlist-mgmt-actions">
               <button id="newPlaylist" class="ghost icon-button" title="Nueva lista" aria-label="Nueva lista">＋</button>
+              <button id="toggleAudiobook" class="ghost icon-button" title="Marcar como audiolibro" aria-label="Marcar lista como audiolibro" aria-pressed="false">📖</button>
               <button id="renamePlaylist" class="ghost icon-button" title="Renombrar lista" aria-label="Renombrar lista">✎</button>
               <button id="deletePlaylist" class="ghost icon-button" title="Eliminar lista" aria-label="Eliminar lista">🗑</button>
               <button id="clearPlaylist" class="ghost icon-button" title="Vaciar lista" aria-label="Vaciar lista">🧹</button>
@@ -198,11 +214,11 @@
       <h2>Selecciona tus archivos</h2>
       <label class="file-input">
         <span>Agregar archivos de audio</span>
-        <input type="file" id="filePicker" accept="audio/*" multiple webkitdirectory directory mozdirectory />
+        <input type="file" id="filePicker" accept="audio/*,.m4b,.m4a" multiple webkitdirectory directory mozdirectory />
       </label>
       <label class="file-input" style="margin-left:0.6rem">
         <span>Agregar archivos sueltos</span>
-        <input type="file" id="filePickerFiles" accept="audio/*" multiple />
+        <input type="file" id="filePickerFiles" accept="audio/*,.m4b,.m4a" multiple />
       </label>
       <p class="hint">Los archivos permanecen en esta sesión o se guardan si sincronizas con la nube.</p>
       <div class="cloud-sync">

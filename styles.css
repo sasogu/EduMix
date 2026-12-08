@@ -2071,3 +2071,12 @@ button.is-loading {
   white-space: nowrap;
   border: 0;
 }
+
+/* Audiolibros */
+.audiobook-panel { margin: 0.5rem 0; font-size: 0.9rem; }
+.audiobook-summary { opacity: 0.85; margin-bottom: 0.25rem; }
+.bookmarks-list { list-style: none; margin: 0.25rem 0 0; padding: 0; display: grid; gap: 0.25rem; }
+.bookmarks-list li { display: flex; align-items: center; gap: 0.5rem; }
+.bookmarks-list .bookmark-go { flex: 1; text-align: left; }
+.track-progress { font-size: 0.8rem; opacity: 0.8; }
+#toggleAudiobook.is-active { outline: 2px solid currentColor; }

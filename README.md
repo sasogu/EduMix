@@ -30,6 +30,14 @@ Puedes usarla totalmente en local (sin nube) o activar la sincronización para m
   - Reproducción aleatoria (shuffle) sin repetición hasta agotar la cola.
   - Control de velocidad de 0,5× a 1,5× con pasos de 0,01 y botón de reset (1×).
 
+- Audiolibros (📖)
+  - Marca cualquier lista como audiolibro con el botón 📖: cada pista pasa a ser un capítulo.
+  - Recuerda la posición de **cada capítulo** y el capítulo actual (se guarda en el dispositivo); muestra «% escuchado» y «✓ escuchado» en la lista y un resumen del libro.
+  - Saltos de ⟲ 15 s / 30 s ⟳ (también desde la pantalla de bloqueo), velocidad propia por libro de 0,5× a 3× y marcadores con nota.
+  - Sin fundido entre capítulos, y aleatorio y bucle desactivados.
+  - **Sincronización**: la marca de audiolibro va en cada lista y el progreso, la velocidad y los marcadores viajan en `_settings.json` (Dropbox/WebDAV). Se fusiona por capítulo (gana lo más reciente) y los marcadores se unen; al pulsar «Reproducir» continúa por el capítulo donde lo dejaste en cualquier dispositivo.
+  - **Capítulos internos**: lee los capítulos de archivos `.m4b`/`.m4a` (átomo `chpl`) y de MP3 con tramas ID3 `CHAP`; panel «📑 Capítulos», y anterior/siguiente (también desde la pantalla de bloqueo) saltan de capítulo dentro del archivo. No se leen las pistas de capítulos de QuickTime.
+  - Las carpetas se importan ordenadas por nombre (orden natural: `2` antes que `10`).
 - Interfaz
   - Forma de onda con progreso (se aplaza la descarga en ahorro de datos).
   - Carátulas: portada en “Reproducción” (con lightbox al hacer clic) y miniaturas en la lista.

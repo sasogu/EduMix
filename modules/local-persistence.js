@@ -10,6 +10,7 @@ export function buildPlaylistSnapshot({ state, serializeTrack, eqBoost, extraSta
       tracks: playlist.autoType === 'allTracks' ? [] : playlist.tracks.map(serializeTrack),
       isAuto: !!playlist.isAuto,
       autoType: playlist.autoType || null,
+      isAudiobook: !!playlist.isAudiobook,
     })),
     activePlaylistId: state.activePlaylistId,
     fadeDuration: state.fadeDuration,
@@ -48,6 +49,7 @@ export function parseSnapshotPlaylists(data, { AUTO_PLAYLISTS, generateId, deser
         updatedAt: playlist.updatedAt ?? null,
         tracks: Array.isArray(playlist.tracks) ? playlist.tracks.map(deserializeTrack) : [],
         isAuto: Boolean(playlist.isAuto || autoConfig),
+        isAudiobook: Boolean(playlist.isAudiobook),
         autoType: playlist.autoType || (autoConfig ? 'favorites' : null),
       };
     });

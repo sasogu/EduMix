@@ -29,6 +29,7 @@ export function createWebdavSync({
   onStatusChange,
   onError,
   applyFetchedSettings,
+  getAudiobookData = () => null,
   ensureEqState,
 }) {
   const WEBDAV_AUTO_SYNC_MAX_BYTES = 150 * 1024 * 1024;
@@ -549,6 +550,7 @@ export function createWebdavSync({
         name: pl.name,
         updatedAt: pl.updatedAt ?? Date.now(),
         tracks: pl.tracks.map(serializeTrack),
+        isAudiobook: !!pl.isAudiobook,
       };
       const desiredPath = getPlaylistPath(pl);
       const meta = perListMeta[pl.id] || { path: desiredPath, etag: null };
@@ -611,6 +613,7 @@ export function createWebdavSync({
       normalizationEnabled: state.normalizationEnabled,
       autoSync: !!state.autoSync,
       eqBoost: ensureEqState(),
+      audiobook: getAudiobookData(),
     };
     const path = getSettingsPath();
     const headers = { Authorization: authHeader(), 'Content-Type': 'application/json' };
@@ -703,6 +706,7 @@ export function createWebdavSync({
         tracks: [],
         isAuto: Boolean(doc.isAuto || autoConfig),
         autoType: doc.autoType || (autoConfig ? 'favorites' : null),
+        isAudiobook: Boolean(doc.isAudiobook),
       };
       perListMeta[id] = { path: href, etag, serverModified: new Date().toISOString() };
 

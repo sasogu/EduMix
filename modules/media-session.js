@@ -13,6 +13,8 @@ export function createMediaSession({
   scheduleAutoAdvance,
   cancelAutoAdvance,
   updateControls,
+  getSeekOffsets = () => ({ back: 10, forward: 10 }),
+  stepChapter = () => false,
 }) {
   let mediaSessionSetup = false;
 
@@ -36,6 +38,7 @@ export function createMediaSession({
     try { 
       ms.setActionHandler('previoustrack', () => { 
         console.log('🎵 Media Session: Pista anterior');
+        if (stepChapter(-1)) return;
         const i = getPrevIndex(); 
         if (i !== -1) playTrack(i).catch(console.error); 
       }); 
@@ -43,6 +46,7 @@ export function createMediaSession({
     try { 
       ms.setActionHandler('nexttrack', () => { 
         console.log('🎵 Media Session: Siguiente pista');
+        if (stepChapter(1)) return;
         const i = getNextIndex(); 
         if (i !== -1) playTrack(i).catch(console.error); 
       }); 
@@ -51,11 +55,11 @@ export function createMediaSession({
     // Controles de búsqueda (seeking)
     try { ms.setActionHandler('seekbackward', (details) => {
       console.log('🎵 Media Session: Retroceder', details?.seekOffset || 10, 's');
-      seekRelative(-(details?.seekOffset || 10));
+      seekRelative(-(details?.seekOffset || getSeekOffsets().back));
     }); } catch {}
     try { ms.setActionHandler('seekforward', (details) => {
       console.log('🎵 Media Session: Avanzar', details?.seekOffset || 10, 's');
-      seekRelative(+(details?.seekOffset || 10));
+      seekRelative(+(details?.seekOffset || getSeekOffsets().forward));
     }); } catch {}
     try { ms.setActionHandler('seekto', (details) => {
       console.log('🎵 Media Session: Buscar a', details?.seekTime, 's');

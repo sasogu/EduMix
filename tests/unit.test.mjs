@@ -487,3 +487,166 @@ test('playback-order: la cola va antes que el bucle, el aleatorio y el orden de 
   state.currentIndex = 0;
   assert.equal(order.getPrevIndex(), 1);
 });
+
+// ---- Audiolibros ----
+import { createAudiobookStore, clampRate, isChapterDone, AUDIOBOOK_KEY } from '../modules/audiobook-progress.js';
+
+test('audiobook: guarda y recupera la posición por capítulo', () => {
+  const st = fakeStorage();
+  const ab = createAudiobookStore(st);
+  assert.equal(ab.recordPosition('b1', 'c1', 120.7, 600), true);
+  assert.equal(ab.getStartPosition('b1', 'c1'), 120);
+  assert.equal(ab.getCurrentTrackId('b1'), 'c1');
+  // persiste entre sesiones
+  assert.equal(createAudiobookStore(st).getStartPosition('b1', 'c1'), 120);
+});
+
+test('audiobook: capítulo casi acabado queda hecho y reinicia en 0', () => {
+  const ab = createAudiobookStore(fakeStorage());
+  ab.recordPosition('b1', 'c1', 595, 600);
+  assert.equal(ab.getChapter('b1', 'c1').done, true);
+  assert.equal(ab.getStartPosition('b1', 'c1'), 0);
+  assert.equal(isChapterDone(500, 600), false);
+});
+
+test('audiobook: ignora posiciones inválidas o demasiado cortas', () => {
+  const ab = createAudiobookStore(fakeStorage());
+  assert.equal(ab.recordPosition('b1', 'c1', 0.5, 600), false);
+  assert.equal(ab.recordPosition('', 'c1', 50, 600), false);
+  assert.equal(ab.recordPosition('b1', 'c1', NaN, 600), false);
+});
+
+test('audiobook: velocidad por libro con límites 0,5–3×', () => {
+  const ab = createAudiobookStore(fakeStorage());
+  assert.equal(ab.getRate('b1'), 1);
+  ab.setRate('b1', 2.34567);
+  assert.equal(ab.getRate('b1'), 2.35);
+  assert.equal(clampRate(10), 3);
+  assert.equal(clampRate(0.1), 0.5);
+  assert.equal(clampRate('x'), 1);
+  assert.equal(ab.getRate('b2'), 1);
+});
+
+test('audiobook: resumen de progreso del libro', () => {
+  const ab = createAudiobookStore(fakeStorage());
+  const tracks = [{ id: 'c1', duration: 100 }, { id: 'c2', duration: 100 }, { id: 'c3', duration: 200 }];
+  ab.markDone('b1', 'c1', 100);
+  ab.recordPosition('b1', 'c2', 50, 100);
+  const s = ab.getSummary('b1', tracks);
+  assert.deepEqual({ total: s.total, listened: s.listened, doneCount: s.doneCount, percent: s.percent }, { total: 400, listened: 150, doneCount: 1, percent: 38 });
+  assert.equal(ab.getSummary('nuevo', tracks).percent, 0);
+});
+
+test('audiobook: marcadores añadir, listar y eliminar', () => {
+  const ab = createAudiobookStore(fakeStorage(), () => 1000);
+  const bm = ab.addBookmark('b1', 'c1', 42.9, '  Cita importante  ');
+  assert.equal(bm.position, 42);
+  assert.equal(bm.note, 'Cita importante');
+  assert.equal(ab.getBookmarks('b1').length, 1);
+  assert.equal(ab.addBookmark('b1', 'c1', -1), null);
+  assert.equal(ab.removeBookmark('b1', bm.id), true);
+  assert.equal(ab.getBookmarks('b1').length, 0);
+});
+
+test('audiobook: almacenamiento corrupto no rompe', () => {
+  const st = fakeStorage();
+  st.setItem(AUDIOBOOK_KEY, '{no json');
+  const ab = createAudiobookStore(st);
+  assert.equal(ab.getRate('x'), 1);
+  assert.equal(ab.recordPosition('x', 't', 30, 100), true);
+});
+
+test('playback-order: en modo secuencial ignora aleatorio y bucle', () => {
+  const state = { tracks: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], currentIndex: 0, shuffle: true, autoLoop: true };
+  let seq = true;
+  const order = createPlaybackOrder({ state, isSequential: () => seq });
+  assert.equal(order.getNextIndex(), 1);
+  state.currentIndex = 1;
+  assert.equal(order.getPrevIndex(), 0);
+  assert.equal(order.getStartIndex(), 0);
+  state.currentIndex = 2;
+  assert.equal(order.getNextIndex(), -1);
+  seq = false;
+  assert.equal(order.getNextIndex(), 2); // con bucle activo repite la pista
+});
+
+test('persistencia: la marca de audiolibro se guarda y se restaura', () => {
+  const state = { playlists: [{ id: 'p', name: 'Libro', tracks: [], isAudiobook: true }], activePlaylistId: 'p' };
+  const snap = buildPlaylistSnapshot({ state, serializeTrack: t => t, eqBoost: {} });
+  assert.equal(snap.playlists[0].isAudiobook, true);
+  const parsed = parseSnapshotPlaylists(snap, { AUTO_PLAYLISTS: {}, generateId: () => 'x', deserializeTrack: t => t, createPlaylistObject: () => ({}) });
+  assert.equal(parsed.playlists[0].isAudiobook, true);
+});
+
+// ---- Capítulos internos y sincronización de audiolibros ----
+import { parseChplFromMoov, parseId3Chapters, extractChaptersFromFile, chapterIndexAt, chapterStepTarget } from '../modules/chapters.js';
+
+const be32 = n => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+const atom = (type, ...parts) => { const body = parts.flat(); return [...be32(8 + body.length), ...[...type].map(c => c.charCodeAt(0)), ...body]; };
+const enc = s => [...new TextEncoder().encode(s)];
+function chplEntry(seconds, title) { const t = BigInt(Math.round(seconds * 1e7)); const b = []; for (let i = 7; i >= 0; i -= 1) b.push(Number((t >> BigInt(8 * i)) & 255n)); return [...b, enc(title).length, ...enc(title)]; }
+const chpl = atom('chpl', [1, 0, 0, 0], [0, 0, 0, 0], [3], chplEntry(0, 'Introducción'), chplEntry(61.5, 'Capítulo 1'), chplEntry(300, 'Capítulo 2'));
+const moovBytes = atom('moov', atom('mvhd', new Array(20).fill(0)), atom('udta', chpl));
+
+test('chapters: lee el átomo chpl de un M4B', () => {
+  const ch = parseChplFromMoov(new Uint8Array(atom('udta', chpl)));
+  assert.deepEqual(ch, [{ start: 0, title: 'Introducción' }, { start: 61.5, title: 'Capítulo 1' }, { start: 300, title: 'Capítulo 2' }]);
+});
+
+test('chapters: extractChaptersFromFile recorre ftyp/mdat y encuentra moov al final', async () => {
+  const bytes = new Uint8Array([...atom('ftyp', enc('M4B '), [0, 0, 0, 0]), ...atom('mdat', new Array(500).fill(7)), ...moovBytes]);
+  const fakeFile = { size: bytes.length, slice: (a, b) => ({ arrayBuffer: async () => bytes.slice(a, b).buffer }) };
+  const ch = await extractChaptersFromFile(fakeFile);
+  assert.equal(ch.length, 3);
+  assert.equal(ch[1].title, 'Capítulo 1');
+});
+
+test('chapters: una sola marca o un archivo sin capítulos devuelve vacío', async () => {
+  const one = atom('chpl', [1, 0, 0, 0], [0, 0, 0, 0], [1], chplEntry(0, 'Único'));
+  assert.deepEqual(parseChplFromMoov(new Uint8Array(atom('udta', one))), []);
+  assert.deepEqual(await extractChaptersFromFile({ size: 4, slice: () => ({ arrayBuffer: async () => new Uint8Array(4).buffer }) }), []);
+  assert.deepEqual(parseChplFromMoov(new Uint8Array([1, 2, 3])), []);
+});
+
+test('chapters: lee tramas CHAP de ID3v2.3', () => {
+  const frame = (id, body) => [...enc(id), ...be32(body.length), 0, 0, ...body];
+  const chap = (eid, startMs, title) => frame('CHAP', [...enc(eid), 0, ...be32(startMs), ...be32(startMs + 1000), ...be32(0xffffffff), ...be32(0xffffffff), ...frame('TIT2', [3, ...enc(title)])]);
+  const frames = [...chap('c1', 0, 'Uno'), ...chap('c2', 90000, 'Dos')];
+  const size = frames.length;
+  const tag = [0x49, 0x44, 0x33, 3, 0, 0, (size >> 21) & 127, (size >> 14) & 127, (size >> 7) & 127, size & 127, ...frames];
+  assert.deepEqual(parseId3Chapters(new Uint8Array(tag)), [{ start: 0, title: 'Uno' }, { start: 90, title: 'Dos' }]);
+});
+
+test('chapters: capítulo actual y saltos siguiente/anterior', () => {
+  const ch = [{ start: 0, title: 'a' }, { start: 100, title: 'b' }, { start: 200, title: 'c' }];
+  assert.equal(chapterIndexAt(ch, 150), 1);
+  assert.equal(chapterIndexAt([], 5), -1);
+  assert.equal(chapterStepTarget(ch, 150, 1), 200);
+  assert.equal(chapterStepTarget(ch, 250, 1), null);
+  assert.equal(chapterStepTarget(ch, 150, -1), 100);
+  assert.equal(chapterStepTarget(ch, 101, -1), 0);
+});
+
+test('audiobook sync: fusión por capítulo más reciente, marcadores por unión y borrados', () => {
+  const a = createAudiobookStore(fakeStorage(), () => 1000);
+  const b = createAudiobookStore(fakeStorage(), () => 2000);
+  a.recordPosition('b1', 'c1', 50, 600);
+  const bmA = a.addBookmark('b1', 'c1', 10, 'A');
+  b.recordPosition('b1', 'c1', 300, 600);
+  b.setRate('b1', 1.8);
+  b.addBookmark('b1', 'c2', 5, 'B');
+  assert.equal(a.mergeRemote(b.exportData()), true);
+  assert.equal(a.getStartPosition('b1', 'c1'), 300);
+  assert.equal(a.getRate('b1'), 1.8);
+  assert.equal(a.getBookmarks('b1').length, 2);
+  // un capítulo local más reciente no se pisa
+  const old = createAudiobookStore(fakeStorage(), () => 10);
+  old.recordPosition('b1', 'c1', 20, 600);
+  a.mergeRemote(old.exportData());
+  assert.equal(a.getStartPosition('b1', 'c1'), 300);
+  // el borrado se propaga
+  a.removeBookmark('b1', bmA.id);
+  b.mergeRemote(a.exportData());
+  assert.equal(b.getBookmarks('b1').some(m => m.id === bmA.id), false);
+  assert.equal(a.mergeRemote(null), false);
+});

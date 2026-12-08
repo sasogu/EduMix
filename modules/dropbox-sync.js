@@ -30,6 +30,7 @@ export function createDropboxSync({
   onStatusChange,
   onError,
   applyFetchedSettings,
+  getAudiobookData = () => null,
   updateSpeedUI,
   ensureEqState,
   normalizeEqBoost,
@@ -796,6 +797,7 @@ export function createDropboxSync({
         tracks: playlist.tracks.map(serializeTrack),
         isAuto: !!playlist.isAuto,
         autoType: playlist.autoType || null,
+        isAudiobook: !!playlist.isAudiobook,
       })),
     };
     const body = new Blob([JSON.stringify(payload)], { type: 'application/json' });
@@ -1016,6 +1018,7 @@ export function createDropboxSync({
       normalizationEnabled: state.normalizationEnabled,
       autoSync: !!state.autoSync,
       eqBoost: ensureEqState(),
+      audiobook: getAudiobookData(),
     };
     const body = new Blob([JSON.stringify(payload)], { type: 'application/json' });
     const response = await fetch('https://content.dropboxapi.com/2/files/upload', {
@@ -1330,6 +1333,7 @@ export function createDropboxSync({
           tracks: [],
           isAuto: Boolean(doc.isAuto || autoConfig),
           autoType: doc.autoType || (autoConfig ? 'favorites' : null),
+          isAudiobook: Boolean(doc.isAudiobook),
         };
         perListMeta[id] = { path, rev: meta?.rev || null, serverModified: meta?.server_modified || null };
         const seenIds = new Set();

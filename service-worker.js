@@ -1,6 +1,6 @@
 try { importScripts('./version.js'); } catch {}
 
-const APP_VERSION = self.EDUMIX_VERSION || '1.10.0';
+const APP_VERSION = self.EDUMIX_VERSION || '1.12.0';
 const CACHE_NAME = `edumix-cache-v${APP_VERSION}`;
 // Mantén el shell mínimo y coherente: evita diferencias y claves ambiguas
 const APP_SHELL = [
@@ -22,6 +22,8 @@ const APP_SHELL = [
   './modules/resume-position.js',
   './modules/sleep-timer.js',
   './modules/play-queue.js',
+  './modules/audiobook-progress.js',
+  './modules/chapters.js',
   './modules/playback-order.js',
   './modules/local-persistence.js',
   './modules/playlist-state.js',
