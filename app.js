@@ -263,14 +263,14 @@ initModuleLayout(STORAGE_KEYS);
 
 // Estado de reproducción aleatoria
 const playQueue = createPlayQueue();
-// El progreso se sincroniza con la nube (dentro de _settings.json), como máximo una vez por minuto
+// El progreso se sincroniza con la nube (fichero _audiobook.json), 15 s después del último cambio
 let audiobookSyncTimer = null;
 function scheduleAudiobookSync() {
   if (audiobookSyncTimer) return;
   audiobookSyncTimer = setTimeout(() => {
     audiobookSyncTimer = null;
     try { requestCloudSync(); } catch (error) { console.warn('No se pudo sincronizar el progreso de audiolibros', error); }
-  }, 60000);
+  }, 15000);
 }
 const audiobook = createAudiobookStore(localStorage, () => Date.now(), scheduleAudiobookSync);
 const isAudiobookActive = () => Boolean(getActivePlaylist()?.isAudiobook);
@@ -949,6 +949,7 @@ const dropboxSync = createDropboxSync({
   onError: (msg) => showDropboxError(msg),
   applyFetchedSettings,
   getAudiobookData: () => audiobook.exportData(),
+  mergeAudiobookData: remote => { const changed = audiobook.mergeRemote(remote); if (changed) { try { renderAudiobookPanel(); renderPlaylist(); } catch {} } return changed; },
   updateSpeedUI,
   ensureEqState,
   normalizeEqBoost,
@@ -1117,6 +1118,7 @@ const webdavSync = createWebdavSync({
   onError: (msg) => showWebdavError(msg),
   applyFetchedSettings,
   getAudiobookData: () => audiobook.exportData(),
+  mergeAudiobookData: remote => { const changed = audiobook.mergeRemote(remote); if (changed) { try { renderAudiobookPanel(); renderPlaylist(); } catch {} } return changed; },
   ensureEqState,
 });
 
@@ -2957,6 +2959,50 @@ dropboxRetryFailedBtn?.addEventListener('click', async () => {
   dropboxSync.performSync({ loadRemote: false, onlyTrackIds: failed.map(t => t.id) }).catch(console.error);
 });
 
+document.getElementById('dropboxCheckMissing')?.addEventListener('click', async (event) => {
+  const btn = event.currentTarget;
+  if (!dropboxSync.isConnected()) { await showAppAlert('Conecta primero con Dropbox.', { title: 'Comprobar Dropbox' }); return; }
+  if (dropboxSync.getState().isSyncing) return;
+  btn.disabled = true;
+  const label = btn.textContent;
+  btn.textContent = 'Comprobando…';
+  try {
+    const { missing, total } = await dropboxSync.findMissingRemoteTracks();
+    if (!missing.length) {
+      await showAppAlert(`Las ${total} pistas con archivo en Dropbox existen. No hay nada que reparar.`, { title: 'Comprobar Dropbox' });
+      return;
+    }
+    // ¿Cuáles tienen copia local (IndexedDB) para volver a subirlas?
+    const recoverable = [];
+    const lost = [];
+    for (const t of missing) {
+      const ok = await ensureLocalTrackUrl(t).catch(() => false);
+      (ok ? recoverable : lost).push(t);
+    }
+    const names = list => list.slice(0, 8).map(t => `• ${getCleanTrackName(t) || t.name}`).join('\n') + (list.length > 8 ? `\n… y ${list.length - 8} más` : '');
+    let msg = `${missing.length} de ${total} pistas apuntan a un archivo que ya no existe en Dropbox.`;
+    if (recoverable.length) msg += `\n\nSe pueden volver a subir desde este dispositivo (${recoverable.length}):\n${names(recoverable)}`;
+    if (lost.length) msg += `\n\nSin copia local, no se pueden recuperar (${lost.length}):\n${names(lost)}`;
+    msg += '\n\n¿Reparar? Las recuperables se vuelven a subir; las perdidas se quedan marcadas «No está en Dropbox» (no se borran).';
+    const go = await showAppConfirm(msg, { title: 'Comprobar Dropbox', confirmText: 'Reparar' });
+    lost.forEach(t => { t._missingRemote = true; });
+    if (!go) { renderPlaylist(); return; }
+    recoverable.forEach(t => {
+      t.dropboxPath = null; t.dropboxRev = null; t.dropboxSize = null; t.dropboxUpdatedAt = null;
+      t.isRemote = false; t.urlExpiresAt = 0; t._sync = 'queued'; t._missingRemote = false;
+    });
+    persistLocalPlaylist();
+    renderPlaylist();
+    if (recoverable.length) dropboxSync.performSync({ loadRemote: false, onlyTrackIds: recoverable.map(t => t.id) }).catch(console.error);
+  } catch (error) {
+    console.error(error);
+    await showAppAlert(`No se pudo comprobar: ${error?.message || error}`, { title: 'Comprobar Dropbox' });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+});
+
 dropboxDeleteFailedBtn?.addEventListener('click', async () => {
   if (dropboxSync.getState().isSyncing) return;
   const failed = getAllTracks().filter(t => !t.dropboxPath && t._sync === 'error');
@@ -3853,6 +3899,7 @@ function renderPlaylist() {
       if (ch?.done) metaParts.push('✓ escuchado');
       else if (ch?.position > 0 && ch.duration > 0) metaParts.push(`${Math.round((ch.position / ch.duration) * 100)}%`);
     }
+    if (track._missingRemote) metaParts.push('⚠ No está en Dropbox');
     const metaText = metaParts.join(' • ');
     meta.textContent = metaText;
     if (metaText) meta.title = metaText;

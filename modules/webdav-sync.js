@@ -30,6 +30,7 @@ export function createWebdavSync({
   onError,
   applyFetchedSettings,
   getAudiobookData = () => null,
+  mergeAudiobookData = () => false,
   ensureEqState,
 }) {
   const WEBDAV_AUTO_SYNC_MAX_BYTES = 150 * 1024 * 1024;
@@ -656,7 +657,7 @@ export function createWebdavSync({
       if (e.isCollection) return false;
       const lower = (e.href || '').toLowerCase();
       if (!lower.endsWith('.json')) return false;
-      if (lower.endsWith('/_settings.json')) return false;
+      if (lower.endsWith('/_settings.json') || lower.endsWith('/_audiobook.json')) return false;
       if (pendingDeletions.has(e.href)) return false;
       return true;
     });
@@ -706,7 +707,7 @@ export function createWebdavSync({
         tracks: [],
         isAuto: Boolean(doc.isAuto || autoConfig),
         autoType: doc.autoType || (autoConfig ? 'favorites' : null),
-        isAudiobook: Boolean(doc.isAudiobook),
+        isAudiobook: Boolean(doc.isAudiobook || state.playlists.find(p => p.id === id)?.isAudiobook),
       };
       perListMeta[id] = { path: href, etag, serverModified: new Date().toISOString() };
 
@@ -831,6 +832,24 @@ export function createWebdavSync({
     }
   }
 
+  // === Progreso de audiolibros: fichero propio, se lee, fusiona y reescribe en cada sincronización ===
+  async function syncAudiobook() {
+    try {
+      const path = `${baseUrl()}/Playlists/_audiobook.json`;
+      const headers = { Authorization: authHeader() };
+      const response = await fetch(path, { headers });
+      if (response.ok) {
+        const json = await response.json().catch(() => null);
+        if (json) mergeAudiobookData(json);
+      }
+      const data = getAudiobookData();
+      if (!data || !Object.keys(data.books || {}).length) return;
+      await fetch(path, { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+    } catch (error) {
+      console.warn('No se pudo sincronizar el progreso de audiolibros', error);
+    }
+  }
+
   // === Eliminaciones pendientes ===
   async function processPendingDeletions() {
     if (!pendingDeletions.size) return;
@@ -925,6 +944,7 @@ export function createWebdavSync({
       await processPendingDeletions();
       await savePlaylistsPerList();
       await saveSettings().catch(() => {});
+      await syncAudiobook();
       syncState.lastSync = Date.now();
       syncState.netStrikes = 0;
     } catch (error) {

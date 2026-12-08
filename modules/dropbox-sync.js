@@ -31,6 +31,7 @@ export function createDropboxSync({
   onError,
   applyFetchedSettings,
   getAudiobookData = () => null,
+  mergeAudiobookData = () => false,
   updateSpeedUI,
   ensureEqState,
   normalizeEqBoost,
@@ -891,7 +892,7 @@ export function createDropboxSync({
     const moveTried = new Set();
     for (const pl of state.playlists) {
       if (pl.isAuto) continue;
-      const payload = { version: 2, id: pl.id, name: pl.name, updatedAt: pl.updatedAt ?? Date.now(), tracks: pl.tracks.map(serializeTrack) };
+      const payload = { version: 2, id: pl.id, name: pl.name, updatedAt: pl.updatedAt ?? Date.now(), tracks: pl.tracks.map(serializeTrack), isAudiobook: !!pl.isAudiobook };
       const desiredPath = getPlaylistPath(pl);
       const meta = perListMeta[pl.id] || { path: desiredPath, rev: null };
       const pathChanged = meta.path && meta.path !== desiredPath;
@@ -1272,7 +1273,7 @@ export function createDropboxSync({
       const entries = Array.isArray(listing?.entries) ? listing.entries : [];
       const jsonFiles = entries.filter(e => {
         if (e['.tag'] !== 'file' || typeof e?.path_lower !== 'string') return false;
-        if (!e.name.toLowerCase().endsWith('.json') || e.name === '_settings.json') return false;
+        if (!e.name.toLowerCase().endsWith('.json') || e.name === '_settings.json' || e.name === '_audiobook.json') return false;
         if (pendingDeletions.has(String(e.path_lower).toLowerCase())) return false;
         return true;
       });
@@ -1333,7 +1334,7 @@ export function createDropboxSync({
           tracks: [],
           isAuto: Boolean(doc.isAuto || autoConfig),
           autoType: doc.autoType || (autoConfig ? 'favorites' : null),
-          isAudiobook: Boolean(doc.isAudiobook),
+          isAudiobook: Boolean(doc.isAudiobook || state.playlists.find(p => p.id === id)?.isAudiobook),
         };
         perListMeta[id] = { path, rev: meta?.rev || null, serverModified: meta?.server_modified || null };
         const seenIds = new Set();
@@ -1604,6 +1605,66 @@ export function createDropboxSync({
     }
   }
 
+  // === Progreso de audiolibros: fichero propio, siempre se lee, se fusiona y se vuelve a escribir ===
+  async function syncAudiobook(token) {
+    try {
+      const path = '/Playlists/_audiobook.json';
+      const dl = await fetch('https://content.dropboxapi.com/2/files/download', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Dropbox-API-Arg': JSON.stringify({ path }) },
+      });
+      if (dl.ok) {
+        const json = await dl.json().catch(() => null);
+        if (json) mergeAudiobookData(json);
+      }
+      const data = getAudiobookData();
+      if (!data || !Object.keys(data.books || {}).length) return;
+      const body = new Blob([JSON.stringify(data)], { type: 'application/json' });
+      await fetch('https://content.dropboxapi.com/2/files/upload', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/octet-stream',
+          'Dropbox-API-Arg': JSON.stringify({ path, mode: 'overwrite', autorename: false, mute: true }),
+        },
+        body,
+      });
+    } catch (error) {
+      console.warn('No se pudo sincronizar el progreso de audiolibros', error);
+    }
+  }
+
+  // === Comprobación: pistas con ruta en Dropbox cuyo archivo ya no existe ===
+  async function findMissingRemoteTracks() {
+    const token = await ensureToken();
+    if (!token) throw new Error('Debes volver a conectar tu Dropbox.');
+    const existing = new Set();
+    let url = 'https://api.dropboxapi.com/2/files/list_folder';
+    let body = { path: '/tracks', recursive: false, limit: 2000 };
+    for (let guard = 0; guard < 200; guard += 1) {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      });
+      if (response.status === 409) break; // carpeta /tracks inexistente: ninguna pista existe
+      if (!response.ok) throw new Error(`Dropbox respondió ${response.status}`);
+      const data = await response.json();
+      for (const e of data.entries || []) if (e.path_lower) existing.add(e.path_lower);
+      if (!data.has_more) break;
+      url = 'https://api.dropboxapi.com/2/files/list_folder/continue';
+      body = { cursor: data.cursor };
+    }
+    const seen = new Set();
+    const missing = [];
+    for (const track of getAllTracks()) {
+      if (!track?.dropboxPath || seen.has(track.id)) continue;
+      seen.add(track.id);
+      if (!existing.has(String(track.dropboxPath).toLowerCase())) missing.push(track);
+    }
+    return { missing, total: seen.size, remoteCount: existing.size };
+  }
+
   // === Detección de modo per-list ===
   async function isPerListModeAvailable(token) {
     try {
@@ -1691,6 +1752,7 @@ export function createDropboxSync({
       if (perListAvailable) {
         await savePlaylistsPerList(token);
         await saveSettings(token).catch(() => {});
+        await syncAudiobook(token);
       } else {
         await savePlaylist(token);
       }
@@ -1733,6 +1795,7 @@ export function createDropboxSync({
     requestSync,
     performSync,
     ensureTrackUrl,
+    findMissingRemoteTracks,
     addPendingDeletion,
     getPendingDeletions: () => pendingDeletions,
     loadPersistedState,
