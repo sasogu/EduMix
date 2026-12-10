@@ -143,6 +143,20 @@ def main():
         positions = [c['position'] for bk in books.values() for c in bk['chapters'].values()]
         check(any(10 <= x <= 12 for x in positions), f'm4b: «siguiente» salta al capítulo 2 (posiciones {positions})')
 
+        # Temporizador «al acabar el capítulo»: estando en el capítulo 2 (10–20 s), se para en el 20
+        if page.inner_text('#togglePlay') != 'Pausar':
+            page.click('#togglePlay')
+            page.wait_for_function("document.getElementById('togglePlay').textContent === 'Pausar'", timeout=10000)
+        page.select_option('#sleepTimerSelect', 'end')
+        check('capítulo' in page.inner_text('#sleepTimerStatus'), 'temporizador: «al acabar el capítulo» activo')
+        # Los reproductores no están en el DOM: se espera a que el capítulo 2 llegue a su fin (≈ 9 s)
+        page.wait_for_function("document.getElementById('togglePlay').textContent === 'Reproducir'", timeout=15000)
+        page.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        books = page.evaluate("JSON.parse(localStorage.getItem('edumix-audiobook')).books")
+        positions = [c['position'] for bk in books.values() for c in bk['chapters'].values()]
+        check(any(19 <= x <= 21 for x in positions), f'temporizador: se para al final del capítulo 2 (posiciones {positions})')
+        check(page.inner_text('#sleepTimerStatus').strip() == '', 'temporizador: se desactiva tras pararse')
+
         # Eliminar la lista (limpieza + comprobación)
         page.click('#deletePlaylist')
         page.click('#appDialogConfirm')

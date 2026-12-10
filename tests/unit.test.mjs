@@ -507,6 +507,8 @@ test('audiobook: capítulo casi acabado queda hecho y reinicia en 0', () => {
   assert.equal(ab.getChapter('b1', 'c1').done, true);
   assert.equal(ab.getStartPosition('b1', 'c1'), 0);
   assert.equal(isChapterDone(500, 600), false);
+  assert.equal(isChapterDone(20, 30), false); // pista corta: margen del 5 %
+  assert.equal(isChapterDone(29, 30), true);
 });
 
 test('audiobook: ignora posiciones inválidas o demasiado cortas', () => {
@@ -649,4 +651,115 @@ test('audiobook sync: fusión por capítulo más reciente, marcadores por unión
   b.mergeRemote(a.exportData());
   assert.equal(b.getBookmarks('b1').some(m => m.id === bmA.id), false);
   assert.equal(a.mergeRemote(null), false);
+});
+
+// ---- Audiolibros: rebobinado, identificadores y comparación estable ----
+import { rewindSecondsAfterPause, stableStringify } from '../modules/audiobook-progress.js';
+
+test('audiobook: rebobinado según el tiempo en pausa', () => {
+  assert.equal(rewindSecondsAfterPause(5000), 0);
+  assert.equal(rewindSecondsAfterPause(60000), 3);
+  assert.equal(rewindSecondsAfterPause(20 * 60000), 10);
+  assert.equal(rewindSecondsAfterPause(3 * 3600000), 20);
+  assert.equal(rewindSecondsAfterPause(NaN), 0);
+});
+
+test('audiobook: marcadores creados a la vez en dos dispositivos no chocan', () => {
+  let n = 0;
+  const a = createAudiobookStore(fakeStorage(), () => 5000, () => {}, () => `a${n++}`);
+  const b = createAudiobookStore(fakeStorage(), () => 5000, () => {}, () => `b${n++}`);
+  const ma = a.addBookmark('b1', 'c1', 10, 'A');
+  const mb = b.addBookmark('b1', 'c1', 20, 'B');
+  assert.notEqual(ma.id, mb.id);
+  a.mergeRemote(b.exportData());
+  assert.equal(a.getBookmarks('b1').length, 2);
+});
+
+test('audiobook: cambiar de capítulo actualiza la fecha del libro (para sincronizar)', () => {
+  let t = 100;
+  const ab = createAudiobookStore(fakeStorage(), () => t);
+  ab.setCurrentTrackId('b1', 'c1');
+  t = 200;
+  ab.setCurrentTrackId('b1', 'c2');
+  assert.equal(ab.getBookUpdatedAt('b1'), 200);
+  const other = createAudiobookStore(fakeStorage(), () => 150);
+  other.setCurrentTrackId('b1', 'c1');
+  other.mergeRemote(ab.exportData());
+  assert.equal(other.getCurrentTrackId('b1'), 'c2');
+});
+
+test('stableStringify: no depende del orden de las claves', () => {
+  assert.equal(stableStringify({ b: 1, a: [{ y: 2, x: 1 }] }), stableStringify({ a: [{ x: 1, y: 2 }], b: 1 }));
+  assert.notEqual(stableStringify({ a: 1 }), stableStringify({ a: 2 }));
+});
+
+// ---- Sincronización del progreso de audiolibros contra un WebDAV simulado ----
+import { createWebdavSync } from '../modules/webdav-sync.js';
+
+function makeFakeDav() {
+  const files = new Map();
+  const log = [];
+  let failGet = false;
+  const fetchImpl = async (url, opts = {}) => {
+    const method = opts.method || 'GET';
+    log.push(method);
+    if (method === 'GET') {
+      if (failGet) return { ok: false, status: 500, json: async () => null };
+      if (!files.has(url)) return { ok: false, status: 404, json: async () => null };
+      const body = files.get(url);
+      return { ok: true, status: 200, json: async () => JSON.parse(body) };
+    }
+    if (method === 'PUT') { files.set(url, opts.body); return { ok: true, status: 201 }; }
+    return { ok: false, status: 405 };
+  };
+  return { files, log, fetchImpl, setFailGet: v => { failGet = v; } };
+}
+
+function makeDevice(dav, now) {
+  const storage = fakeStorage();
+  // Credenciales ficticias de prueba (servidor simulado, nada real)
+  storage.setItem('edumix-webdav-auth', JSON.stringify({ serverUrl: 'https://dav.test', username: 'u', appPassword: 'p' }));
+  globalThis.localStorage = storage;
+  const store = createAudiobookStore(storage, now);
+  const sync = createWebdavSync({
+    state: { playlists: [], tracks: [] },
+    getAudiobookData: () => store.exportData(),
+    mergeAudiobookData: remote => store.mergeRemote(remote),
+  });
+  return { store, sync };
+}
+
+test('webdav: el progreso viaja entre dos dispositivos y no se resube si no cambia', async () => {
+  const dav = makeFakeDav();
+  const prevFetch = globalThis.fetch;
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  globalThis.fetch = dav.fetchImpl;
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true, writable: true });
+  try {
+    const a = makeDevice(dav, () => 1000);
+    const b = makeDevice(dav, () => 500);
+    a.store.recordPosition('libro', 'cap3', 754, 1800);
+    assert.equal(await a.sync.syncAudiobookOnly(), true);
+    assert.equal(dav.files.size, 1);
+
+    assert.equal(await b.sync.syncAudiobookOnly(), true);
+    assert.equal(b.store.getStartPosition('libro', 'cap3'), 754);
+    assert.equal(b.store.getCurrentTrackId('libro'), 'cap3');
+
+    // Sin cambios: solo lee, no vuelve a escribir
+    dav.log.length = 0;
+    await b.sync.syncAudiobookOnly();
+    assert.deepEqual(dav.log, ['GET']);
+
+    // Si el servidor falla al leer, no se sobrescribe a ciegas
+    dav.setFailGet(true);
+    dav.log.length = 0;
+    a.store.recordPosition('libro', 'cap3', 900, 1800);
+    assert.equal(await a.sync.syncAudiobookOnly(), false);
+    assert.deepEqual(dav.log, ['GET']);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav); else delete globalThis.navigator;
+    delete globalThis.localStorage;
+  }
 });

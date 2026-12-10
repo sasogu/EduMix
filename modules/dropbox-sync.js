@@ -1,3 +1,5 @@
+import { stableStringify } from './audiobook-progress.js';
+
 export function createDropboxSync({
   state,
   pendingUploads,
@@ -1613,15 +1615,21 @@ export function createDropboxSync({
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Dropbox-API-Arg': JSON.stringify({ path }) },
       });
+      let remote = null;
       if (dl.ok) {
-        const json = await dl.json().catch(() => null);
-        if (json) mergeAudiobookData(json);
+        remote = await dl.json().catch(() => null);
+        if (remote) mergeAudiobookData(remote);
+      } else if (dl.status !== 409) {
+        return false; // error de red/servidor: no sobrescribir a ciegas
       }
       const data = getAudiobookData();
-      if (!data || !Object.keys(data.books || {}).length) return;
+      if (!data || !Object.keys(data.books || {}).length) return true;
+      // Solo se sube si lo local aporta algo que el remoto no tiene
+      if (remote && stableStringify(remote) === stableStringify(data)) return true;
       const body = new Blob([JSON.stringify(data)], { type: 'application/json' });
-      await fetch('https://content.dropboxapi.com/2/files/upload', {
+      const up = await fetch('https://content.dropboxapi.com/2/files/upload', {
         method: 'POST',
+        keepalive: body.size < 60000,
         headers: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/octet-stream',
@@ -1629,9 +1637,19 @@ export function createDropboxSync({
         },
         body,
       });
+      return up.ok;
     } catch (error) {
       console.warn('No se pudo sincronizar el progreso de audiolibros', error);
+      return false;
     }
+  }
+
+  // Sincronización ligera: solo el progreso de audiolibros (no depende de la sincronización automática)
+  async function syncAudiobookOnly() {
+    if (!isConnected() || !navigator.onLine) return false;
+    const token = await ensureToken().catch(() => null);
+    if (!token) return false;
+    return syncAudiobook(token);
   }
 
   // === Comprobación: pistas con ruta en Dropbox cuyo archivo ya no existe ===
@@ -1795,6 +1813,7 @@ export function createDropboxSync({
     requestSync,
     performSync,
     ensureTrackUrl,
+    syncAudiobookOnly,
     findMissingRemoteTracks,
     addPendingDeletion,
     getPendingDeletions: () => pendingDeletions,

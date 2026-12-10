@@ -24,7 +24,7 @@ import { buildPlaylistSnapshot, parseSnapshotPlaylists, createDebouncedWriter } 
 import { createPlaybackOrder } from './modules/playback-order.js';
 import { createPlayQueue } from './modules/play-queue.js';
 import { extractChaptersFromFile, chapterIndexAt, chapterStepTarget } from './modules/chapters.js';
-import { createAudiobookStore, clampRate, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS } from './modules/audiobook-progress.js';
+import { createAudiobookStore, clampRate, rewindSecondsAfterPause, SKIP_BACK_SECONDS, SKIP_FORWARD_SECONDS } from './modules/audiobook-progress.js';
 
 const playlistEl = document.getElementById('playlist');
 const filePicker = document.getElementById('filePicker');
@@ -263,14 +263,32 @@ initModuleLayout(STORAGE_KEYS);
 
 // Estado de reproducción aleatoria
 const playQueue = createPlayQueue();
-// El progreso se sincroniza con la nube (fichero _audiobook.json), 15 s después del último cambio
+// Progreso de audiolibros en la nube (_audiobook.json). Sincronización ligera e independiente de la
+// sincronización automática: 15 s después del último cambio, al salir/volver a la app y antes de reanudar.
 let audiobookSyncTimer = null;
+let audiobookSyncInFlight = null;
+function syncAudiobookProgress({ timeoutMs = 0 } = {}) {
+  const sync = getActiveSync();
+  if (!sync?.syncAudiobookOnly) return Promise.resolve(false);
+  if (!audiobookSyncInFlight) {
+    audiobookSyncInFlight = sync.syncAudiobookOnly()
+      .catch(error => { console.warn('No se pudo sincronizar el progreso de audiolibros', error); return false; })
+      .finally(() => { audiobookSyncInFlight = null; });
+  }
+  if (!(timeoutMs > 0)) return audiobookSyncInFlight;
+  // Sin bloquear la reproducción más de `timeoutMs` si la red va lenta
+  return Promise.race([audiobookSyncInFlight, new Promise(resolve => setTimeout(() => resolve(false), timeoutMs))]);
+}
 function scheduleAudiobookSync() {
-  if (audiobookSyncTimer) return;
+  if (audiobookSyncTimer) clearTimeout(audiobookSyncTimer);
   audiobookSyncTimer = setTimeout(() => {
     audiobookSyncTimer = null;
-    try { requestCloudSync(); } catch (error) { console.warn('No se pudo sincronizar el progreso de audiolibros', error); }
+    syncAudiobookProgress();
   }, 15000);
+}
+function flushAudiobookSyncNow() {
+  if (audiobookSyncTimer) { clearTimeout(audiobookSyncTimer); audiobookSyncTimer = null; }
+  return syncAudiobookProgress();
 }
 const audiobook = createAudiobookStore(localStorage, () => Date.now(), scheduleAudiobookSync);
 const isAudiobookActive = () => Boolean(getActivePlaylist()?.isAudiobook);
@@ -1814,7 +1832,7 @@ function createPlayer() {
   compressor.connect(ctx.destination);
   const player = { audio, gain, compressor, eq, stopTimeout: null, advanceHandler: null, trackId: null };
   applyEqSettings(player);
-  audio.addEventListener('timeupdate', () => { handleWaveformProgress(player); updateTimeDisplay(player); persistResumePosition(player); persistAudiobookProgress(player); });
+  audio.addEventListener('timeupdate', () => { handleWaveformProgress(player); updateTimeDisplay(player); persistResumePosition(player); persistAudiobookProgress(player); checkStopAtChapterEnd(player); });
   audio.addEventListener('loadedmetadata', () => handleWaveformMetadata(player));
   audio.addEventListener('error', () => handlePlayerError(player));
   return player;
@@ -1914,6 +1932,14 @@ async function ensureContextRunning() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.isPlaying && audioContext) {
     ensureContextRunning();
+  }
+  // Audiolibros: sube el progreso al salir y trae el de otros dispositivos al volver
+  if (document.visibilityState === 'hidden') {
+    const p = players[activePlayerIndex];
+    if (p) persistAudiobookProgress(p, { force: true });
+    flushAudiobookSyncNow();
+  } else if (document.visibilityState === 'visible' && !state.isPlaying) {
+    syncAudiobookProgress().then(changed => { if (changed) { renderAudiobookPanel(); } }).catch(() => {});
   }
 });
 
@@ -2395,6 +2421,11 @@ togglePlayBtn?.addEventListener('click', () => {
       playTrack(resume.index, { fade: false, startAt: resume.position }).catch(console.error);
       return;
     }
+    if (isAudiobookActive()) {
+      // Trae antes el progreso de otros dispositivos (máx. 3 s) para continuar por el capítulo correcto
+      syncAudiobookProgress({ timeoutMs: 3000 }).then(() => playTrack(getStartIndex())).catch(console.error);
+      return;
+    }
     const start = getStartIndex();
     playTrack(start).catch(console.error);
     return;
@@ -2404,7 +2435,11 @@ togglePlayBtn?.addEventListener('click', () => {
     persistAudiobookProgress(currentPlayer, { force: true });
     currentPlayer.audio.pause();
     state.isPlaying = false;
+    audiobookPausedAt = Date.now();
     cancelAutoAdvance(currentPlayer);
+    if (isAudiobookActive()) flushAudiobookSyncNow();
+  } else if (isAudiobookActive()) {
+    resumeAudiobook(currentPlayer).catch(console.error);
   } else {
     ensureContextRunning()
       .then(() => currentPlayer.audio.play())
@@ -3281,9 +3316,13 @@ async function playTrack(index, options = {}) {
   const { fade: fadeOption = true, fadeDurationOverride, auto = false } = options;
   // Audiolibro: sin fundido entre capítulos y reanuda desde la posición guardada del capítulo
   const fade = bookId ? false : fadeOption;
-  const startAt = Number.isFinite(options.startAt)
-    ? options.startAt
-    : (bookId ? audiobook.getStartPosition(bookId, track.id) : 0);
+  let startAt = Number.isFinite(options.startAt) ? options.startAt : 0;
+  if (!Number.isFinite(options.startAt) && bookId) {
+    // Continúa donde se quedó, unos segundos antes según el tiempo transcurrido
+    const saved = audiobook.getStartPosition(bookId, track.id);
+    const savedAt = audiobook.getChapter(bookId, track.id)?.at || 0;
+    startAt = saved > 0 ? Math.max(0, saved - rewindSecondsAfterPause(savedAt ? Date.now() - savedAt : 0)) : 0;
+  }
   if (bookId) audiobook.setCurrentTrackId(bookId, track.id);
   setWaveformTrack(track);
 
@@ -3488,6 +3527,13 @@ async function playTrack(index, options = {}) {
     }
     const endedBook = getActivePlaylist();
     if (endedBook?.isAudiobook && state.tracks[index]) audiobook.markDone(endedBook.id, state.tracks[index].id, nextPlayer.audio.duration);
+    if (stopAtChapterEnd) {
+      // Deja preparada la pista siguiente para el próximo «Reproducir»
+      const following = getNextIndex();
+      if (endedBook?.isAudiobook && following !== -1 && state.tracks[following]) audiobook.setCurrentTrackId(endedBook.id, state.tracks[following].id);
+      finishSleepTimer();
+      return;
+    }
     
     // Si hay cambio de playlist pendiente, manejar la transición
     if (pendingPlaylistChange) {
@@ -4804,6 +4850,23 @@ const {
   cancelAutoAdvance,
   updateControls,
   stepChapter: direction => stepChapter(direction),
+  onPlay: () => {
+    if (!isAudiobookActive()) return false;
+    ensurePlayers();
+    if (state.currentIndex === -1) {
+      syncAudiobookProgress({ timeoutMs: 3000 }).then(() => playTrack(getStartIndex())).catch(console.error);
+    } else {
+      resumeAudiobook(players[activePlayerIndex]).catch(console.error);
+    }
+    return true;
+  },
+  onPause: player => {
+    if (!isAudiobookActive()) return false;
+    persistAudiobookProgress(player, { force: true });
+    audiobookPausedAt = Date.now();
+    flushAudiobookSyncNow();
+    return false; // la pausa normal sigue su curso
+  },
   getSeekOffsets: () => (isAudiobookActive() ? { back: SKIP_BACK_SECONDS, forward: SKIP_FORWARD_SECONDS } : { back: 10, forward: 10 }),
 });
 
@@ -4888,6 +4951,74 @@ function persistAudiobookProgress(player, { force = false } = {}) {
   lastAudiobookSave = nowMs;
   audiobook.recordPosition(book.id, track.id, player.audio.currentTime, player.audio.duration);
   if (getCurrentChapters().length) renderChaptersList();
+}
+
+// Temporizador «al final del capítulo»: con capítulos internos, se para al llegar al inicio del siguiente
+let stopAtChapterEnd = null; // { trackId, at: segundos | null (fin de pista) }
+function armStopAtChapterEnd() {
+  const track = state.tracks[state.currentIndex];
+  const p = players[activePlayerIndex];
+  if (!track) { stopAtChapterEnd = { trackId: null, at: null }; return; }
+  const chapters = getCurrentChapters();
+  const idx = chapterIndexAt(chapters, p?.audio?.currentTime || 0);
+  const nextStart = idx !== -1 && idx + 1 < chapters.length ? chapters[idx + 1].start : null;
+  stopAtChapterEnd = { trackId: track.id, at: nextStart };
+}
+function checkStopAtChapterEnd(player) {
+  if (!stopAtChapterEnd || player !== players[activePlayerIndex] || !state.isPlaying) return;
+  const track = state.tracks[state.currentIndex];
+  if (!track) return;
+  if (stopAtChapterEnd.trackId === null) armStopAtChapterEnd();
+  if (stopAtChapterEnd.at !== null && track.id === stopAtChapterEnd.trackId && player.audio.currentTime >= stopAtChapterEnd.at - 0.25) {
+    player.audio.currentTime = stopAtChapterEnd.at; // el próximo «Reproducir» empieza en el capítulo siguiente
+    finishSleepTimer();
+  }
+}
+
+let audiobookPausedAt = 0;
+
+// Reanuda un audiolibro en pausa: si otro dispositivo avanzó, salta allí; si no, retrocede unos segundos
+async function resumeAudiobook(player) {
+  const book = getActivePlaylist();
+  const track = state.tracks[state.currentIndex];
+  if (!book || !track || !player) return;
+  const pausedAt = audiobookPausedAt || 0;
+  await syncAudiobookProgress({ timeoutMs: 3000 });
+  if (getActivePlaylist() !== book || state.tracks[state.currentIndex] !== track) return; // cambió mientras tanto
+  const remoteTrackId = audiobook.getCurrentTrackId(book.id);
+  const remoteNewer = audiobook.getBookUpdatedAt(book.id) > pausedAt + 1000;
+  if (remoteNewer && remoteTrackId && remoteTrackId !== track.id) {
+    const idx = state.tracks.findIndex(t => t?.id === remoteTrackId);
+    if (idx !== -1) {
+      showToastSafe('Continúas donde lo dejaste en otro dispositivo');
+      await playTrack(idx, { fade: false });
+      return;
+    }
+  }
+  const chapter = audiobook.getChapter(book.id, track.id);
+  const current = player.audio.currentTime || 0;
+  if (chapter && (chapter.at || 0) > pausedAt + 1000 && !chapter.done && Math.abs((chapter.position || 0) - current) > 5) {
+    player.audio.currentTime = chapter.position;
+    showToastSafe('Continúas donde lo dejaste en otro dispositivo');
+  } else if (pausedAt) {
+    const back = rewindSecondsAfterPause(Date.now() - pausedAt);
+    if (back > 0) player.audio.currentTime = Math.max(0, current - back);
+  }
+  await ensureContextRunning();
+  await player.audio.play();
+  state.isPlaying = true;
+  scheduleAutoAdvance(player, state.currentIndex);
+  updateControls();
+  updateMediaSessionPlaybackState();
+}
+
+function showToastSafe(text) {
+  try {
+    if (nowPlayingEl) nowPlayingEl.title = text;
+    console.info(text);
+    const el = document.getElementById('audiobookSummary');
+    if (el) { el.dataset.notice = text; el.textContent = `↪ ${text}`; setTimeout(() => { delete el.dataset.notice; renderAudiobookPanel(); }, 4000); }
+  } catch {}
 }
 
 // Capítulos internos de la pista actual (solo en audiolibros)
@@ -4975,7 +5106,7 @@ function renderAudiobookPanel() {
   if (!isBook) return;
   renderChaptersList();
   const sum = audiobook.getSummary(book.id, state.tracks);
-  if (summaryEl) summaryEl.textContent = `📖 ${sum.percent}% escuchado · ${sum.doneCount}/${sum.chapters} capítulos · ${formatResumeTime(sum.listened)} de ${formatResumeTime(sum.total)}`;
+  if (summaryEl && !summaryEl.dataset.notice) summaryEl.textContent = `📖 ${sum.percent}% escuchado · ${sum.doneCount}/${sum.chapters} capítulos · ${formatResumeTime(sum.listened)} de ${formatResumeTime(sum.total)}`;
   const marks = audiobook.getBookmarks(book.id);
   if (countEl) countEl.textContent = String(marks.length);
   if (listEl) {
@@ -5075,6 +5206,10 @@ let sleepStatusInterval = null;
 
 function updateSleepStatus() {
   if (!sleepTimerStatus) return;
+  if (stopAtChapterEnd) {
+    sleepTimerStatus.textContent = getCurrentChapters().length ? 'Se detiene al acabar el capítulo' : 'Se detiene al acabar la pista';
+    return;
+  }
   if (!sleepTimer.isActive()) {
     sleepTimerStatus.textContent = '';
     return;
@@ -5106,6 +5241,9 @@ function fadeOutPlayers(durationMs) {
 }
 
 function finishSleepTimer() {
+  stopAtChapterEnd = null;
+  persistAudiobookProgress(players[activePlayerIndex], { force: true });
+  audiobookPausedAt = Date.now();
   players.forEach(p => {
     try { p.audio.pause(); } catch {}
     cancelAutoAdvance(p);
@@ -5134,6 +5272,12 @@ const sleepTimer = createSleepTimer({
 function setSleepTimer(minutes) {
   const wasFading = sleepTimer.cancel();
   if (wasFading) updateNormalizationLive();
+  stopAtChapterEnd = null;
+  if (minutes === 'end') {
+    armStopAtChapterEnd();
+    updateSleepStatus();
+    return;
+  }
   if (!(minutes > 0)) {
     stopSleepStatusUpdates();
     return;
@@ -5144,7 +5288,7 @@ function setSleepTimer(minutes) {
   sleepStatusInterval = window.setInterval(updateSleepStatus, 15000);
 }
 
-sleepTimerSelect?.addEventListener('change', () => setSleepTimer(Number(sleepTimerSelect.value) || 0));
+sleepTimerSelect?.addEventListener('change', () => setSleepTimer(sleepTimerSelect.value === 'end' ? 'end' : (Number(sleepTimerSelect.value) || 0)));
 
 async function initialize() {
   updateFooterVersion().catch(console.error);

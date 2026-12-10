@@ -8,6 +8,29 @@ export const MIN_SAVE_SECONDS = 2;
 export const MAX_RATE = 3;
 export const MIN_RATE = 0.5;
 
+// Segundos que se retrocede al reanudar según el tiempo en pausa (para recuperar el hilo)
+export function rewindSecondsAfterPause(pausedMs) {
+  const ms = Number(pausedMs);
+  if (!Number.isFinite(ms) || ms < 30000) return 0;
+  if (ms < 5 * 60000) return 3;
+  if (ms < 60 * 60000) return 10;
+  return 20;
+}
+
+// JSON con claves ordenadas: para comparar datos sin depender del orden de inserción
+export function stableStringify(value) {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+function randomId() {
+  try { if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID().slice(0, 8); } catch {}
+  return Math.random().toString(36).slice(2, 10);
+}
+
 export function clampRate(rate) {
   const n = Number(rate);
   if (!Number.isFinite(n) || n <= 0) return 1;
@@ -15,11 +38,12 @@ export function clampRate(rate) {
 }
 
 export function isChapterDone(position, duration) {
-  return Number.isFinite(position) && Number.isFinite(duration) && duration > 0
-    && position >= duration - DONE_MARGIN_SECONDS;
+  if (!Number.isFinite(position) || !Number.isFinite(duration) || duration <= 0) return false;
+  // Margen de 10 s, o el 5 % en pistas cortas (en 30 s no se da por escuchada a los 20 s)
+  return position >= duration - Math.min(DONE_MARGIN_SECONDS, duration * 0.05);
 }
 
-export function createAudiobookStore(storage, now = () => Date.now(), onChange = () => {}) {
+export function createAudiobookStore(storage, now = () => Date.now(), onChange = () => {}, makeId = randomId) {
   let data = load();
 
   function load() {
@@ -84,9 +108,12 @@ export function createAudiobookStore(storage, now = () => Date.now(), onChange =
     setCurrentTrackId(bookId, trackId) {
       const b = book(bookId, true);
       if (!b || !trackId) return false;
+      if (b.trackId === trackId) return true;
       b.trackId = trackId;
+      b.updatedAt = now();
       return save();
     },
+    getBookUpdatedAt: bookId => book(bookId)?.updatedAt || 0,
     // Posición desde la que arrancar un capítulo (0 si está hecho o sin progreso)
     getStartPosition(bookId, trackId) {
       const c = book(bookId)?.chapters[trackId];
@@ -118,7 +145,7 @@ export function createAudiobookStore(storage, now = () => Date.now(), onChange =
     addBookmark(bookId, trackId, position, note = '') {
       const b = book(bookId, true);
       if (!b || !trackId || !Number.isFinite(position) || position < 0) return null;
-      const bm = { id: `bm-${now().toString(36)}-${b.bookmarks.length}`, trackId, position: Math.floor(position), note: String(note || '').trim().slice(0, 200), createdAt: now() };
+      const bm = { id: `bm-${now().toString(36)}-${makeId()}`, trackId, position: Math.floor(position), note: String(note || '').trim().slice(0, 200), createdAt: now() };
       b.bookmarks.push(bm);
       save();
       return bm;

@@ -1,3 +1,5 @@
+import { stableStringify } from './audiobook-progress.js';
+
 export function createWebdavSync({
   state,
   pendingUploads,
@@ -838,16 +840,29 @@ export function createWebdavSync({
       const path = `${baseUrl()}/Playlists/_audiobook.json`;
       const headers = { Authorization: authHeader() };
       const response = await fetch(path, { headers });
+      let remote = null;
       if (response.ok) {
-        const json = await response.json().catch(() => null);
-        if (json) mergeAudiobookData(json);
+        remote = await response.json().catch(() => null);
+        if (remote) mergeAudiobookData(remote);
+      } else if (response.status !== 404) {
+        return false; // error de red/servidor: no sobrescribir a ciegas
       }
       const data = getAudiobookData();
-      if (!data || !Object.keys(data.books || {}).length) return;
-      await fetch(path, { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+      if (!data || !Object.keys(data.books || {}).length) return true;
+      if (remote && stableStringify(remote) === stableStringify(data)) return true;
+      const body = JSON.stringify(data);
+      const put = await fetch(path, { method: 'PUT', keepalive: body.length < 60000, headers: { ...headers, 'Content-Type': 'application/json' }, body });
+      return put.ok;
     } catch (error) {
       console.warn('No se pudo sincronizar el progreso de audiolibros', error);
+      return false;
     }
+  }
+
+  // Sincronización ligera: solo el progreso de audiolibros (no depende de la sincronización automática)
+  async function syncAudiobookOnly() {
+    if (!isConnected() || !navigator.onLine) return false;
+    return syncAudiobook();
   }
 
   // === Eliminaciones pendientes ===
@@ -974,6 +989,7 @@ export function createWebdavSync({
   // === Interfaz pública ===
   return {
     isConnected,
+    syncAudiobookOnly,
     getState: () => syncState,
     getAuth: () => auth,
     getPerListMeta: () => perListMeta,

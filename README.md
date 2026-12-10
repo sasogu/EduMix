@@ -38,6 +38,10 @@ Puedes usarla totalmente en local (sin nube) o activar la sincronización para m
   - **Sincronización**: la marca de audiolibro va en cada lista y el progreso, la velocidad y los marcadores viajan en `_settings.json` (Dropbox/WebDAV). Se fusiona por capítulo (gana lo más reciente) y los marcadores se unen; al pulsar «Reproducir» continúa por el capítulo donde lo dejaste en cualquier dispositivo.
   - **Capítulos internos**: lee los capítulos de archivos `.m4b`/`.m4a` (átomo `chpl`) y de MP3 con tramas ID3 `CHAP`; panel «📑 Capítulos», y anterior/siguiente (también desde la pantalla de bloqueo) saltan de capítulo dentro del archivo. No se leen las pistas de capítulos de QuickTime.
   - Las carpetas se importan ordenadas por nombre (orden natural: `2` antes que `10`).
+  - **Continuar en otro dispositivo**: el progreso se sincroniza aunque la sincronización automática esté desactivada — 15 s después de cada cambio, al pausar, al salir de la app y al volver. Al pulsar «Reproducir» (también desde la pantalla de bloqueo) primero trae el progreso de los otros dispositivos (máx. 3 s) y, si allí avanzaste, continúa desde ese punto.
+  - **Retroceso al reanudar**: tras una pausa vuelve unos segundos atrás para recuperar el hilo (3 s si pasaron más de 30 s, 10 s si más de 5 min, 20 s si más de 1 h).
+  - **Temporizador «Al acabar el capítulo»** (🌙): con capítulos internos se detiene al empezar el siguiente; si no, al acabar la pista, y deja preparado el capítulo siguiente.
+  - Un capítulo se da por escuchado cuando faltan menos de 10 s (o el 5 % en pistas cortas).
 - Interfaz
   - Forma de onda con progreso (se aplaza la descarga en ahorro de datos).
   - Carátulas: portada en “Reproducción” (con lightbox al hacer clic) y miniaturas en la lista.

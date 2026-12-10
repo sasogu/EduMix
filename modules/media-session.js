@@ -15,6 +15,9 @@ export function createMediaSession({
   updateControls,
   getSeekOffsets = () => ({ back: 10, forward: 10 }),
   stepChapter = () => false,
+  // Ganchos opcionales: si devuelven true, la acción ya está gestionada (p. ej. audiolibros)
+  onPlay = () => false,
+  onPause = () => false,
 }) {
   let mediaSessionSetup = false;
 
@@ -77,6 +80,7 @@ export function createMediaSession({
   }
 
   function handleMediaPlay() {
+    if (onPlay()) return;
     if (state.currentIndex === -1) {
       const start = getNextIndex();
       if (start !== -1) {
@@ -100,6 +104,7 @@ export function createMediaSession({
   function handleMediaPause() {
     const p = players[getActivePlayerIndex()];
     if (!p) return;
+    if (onPause(p)) return;
     p.audio.pause();
     state.isPlaying = false;
     cancelAutoAdvance(p);
