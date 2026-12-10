@@ -763,3 +763,113 @@ test('webdav: el progreso viaja entre dos dispositivos y no se resube si no camb
     delete globalThis.localStorage;
   }
 });
+
+// ---- Controlador de audiolibros (sin DOM) ----
+import { createAudiobookController } from '../modules/audiobook-ui.js';
+
+function makeController({ isAudiobook = true, chapters = null } = {}) {
+  let t = 1_000_000;
+  const calls = [];
+  const playlist = { id: 'libro', name: 'Libro', isAudiobook, tracks: [] };
+  const state = { tracks: [{ id: 'c1', duration: 600, chapters }, { id: 'c2', duration: 600 }, { id: 'c3', duration: 600 }], currentIndex: -1, isPlaying: false };
+  const player = { trackId: null, audio: { currentTime: 0, duration: 600, play: async () => {} } };
+  const noop = () => {};
+  const ctrl = createAudiobookController({
+    state,
+    storage: fakeStorage(),
+    document: null,
+    getActivePlaylist: () => playlist,
+    getActiveSync: () => null,
+    getActivePlayer: () => player,
+    getTrackLabel: tr => tr.id,
+    playTrack: async (i, o) => { calls.push(['playTrack', i, o]); },
+    getNextIndex: () => (state.currentIndex + 1 < state.tracks.length ? state.currentIndex + 1 : -1),
+    ensureContextRunning: async () => {},
+    scheduleAutoAdvance: noop,
+    updateControls: noop,
+    updateMediaSessionPlaybackState: noop,
+    updateSpeedUI: noop,
+    renderPlaylist: noop,
+    persistLocalPlaylist: noop,
+    resetPlaybackOrder: noop,
+    finishSleepTimer: () => calls.push(['finishSleepTimer']),
+    showAppPrompt: async () => '',
+    now: () => t,
+  });
+  const playAt = (index, position) => { state.currentIndex = index; player.trackId = state.tracks[index].id; player.audio.currentTime = position; };
+  return { ctrl, state, player, playlist, calls, advance: ms => { t += ms; }, playAt };
+}
+
+test('controlador: fuera de un audiolibro no interviene', () => {
+  const { ctrl } = makeController({ isAudiobook: false });
+  assert.equal(ctrl.isActive(), false);
+  assert.equal(ctrl.play(), false);
+  assert.equal(ctrl.getRate(), null);
+  assert.equal(ctrl.setRate(2), false);
+  assert.deepEqual(ctrl.prepareTrackStart({ id: 'c1' }, { startAt: 7 }), { fade: true, startAt: 7 });
+  assert.deepEqual(ctrl.getSeekOffsets(), { back: 10, forward: 10 });
+  assert.equal(ctrl.getStartTrackIndex(), -1);
+});
+
+test('controlador: guarda la posición y continúa por el capítulo con rebobinado', () => {
+  const { ctrl, state, playAt, advance } = makeController();
+  playAt(1, 300);
+  ctrl.persistCurrent();
+  assert.equal(ctrl.getStartTrackIndex(), 1);
+  state.currentIndex = -1; // app recargada: no suena nada
+  advance(20 * 60000); // 20 min después: retrocede 10 s
+  assert.deepEqual(ctrl.prepareTrackStart(state.tracks[1]), { fade: false, startAt: 290 });
+  // una posición explícita (marcador) se respeta tal cual
+  assert.deepEqual(ctrl.prepareTrackStart(state.tracks[1], { startAt: 42 }), { fade: false, startAt: 42 });
+  assert.equal(ctrl.trackMetaLabel(state.tracks[1], { id: 'libro', isAudiobook: true }), '50%');
+});
+
+test('controlador: al acabar un capítulo queda escuchado y el temporizador lo detiene', () => {
+  const { ctrl, state, playAt, calls, player } = makeController();
+  playAt(0, 599);
+  assert.equal(ctrl.handleTrackEnded(0, player), false); // sin temporizador: sigue
+  assert.equal(ctrl.trackMetaLabel(state.tracks[0], { id: 'libro', isAudiobook: true }), '✓ escuchado');
+  ctrl.armStopAtChapterEnd();
+  assert.equal(ctrl.sleepStatusText(), 'Se detiene al acabar la pista');
+  assert.equal(ctrl.handleTrackEnded(0, player), true);
+  assert.equal(ctrl.getStartTrackIndex(), 1); // el siguiente «Reproducir» empieza en el capítulo 2
+  assert.deepEqual(calls.at(-1), ['finishSleepTimer']);
+});
+
+test('controlador: capítulos internos — navegar y parar al final del capítulo', () => {
+  const chapters = [{ start: 0, title: 'a' }, { start: 100, title: 'b' }, { start: 200, title: 'c' }];
+  const { ctrl, state, playAt, player, calls } = makeController({ chapters });
+  playAt(0, 150);
+  assert.equal(ctrl.stepChapter(1), true);
+  assert.equal(player.audio.currentTime, 200);
+  assert.equal(ctrl.stepChapter(1), false); // último capítulo: pasa a la pista siguiente
+  player.audio.currentTime = 120;
+  ctrl.armStopAtChapterEnd();
+  assert.equal(ctrl.sleepStatusText(), 'Se detiene al acabar el capítulo');
+  state.isPlaying = true;
+  player.audio.currentTime = 150;
+  ctrl.onTimeUpdate(player);
+  assert.equal(calls.length, 0);
+  player.audio.currentTime = 199.9;
+  ctrl.onTimeUpdate(player);
+  assert.deepEqual(calls.at(-1), ['finishSleepTimer']);
+  assert.equal(player.audio.currentTime, 200);
+});
+
+test('controlador: velocidad propia del libro', () => {
+  const { ctrl } = makeController();
+  assert.equal(ctrl.getRate(), 1);
+  ctrl.setRate(2.5);
+  assert.equal(ctrl.getRate(), 2.5);
+  assert.deepEqual(ctrl.getSeekOffsets(), { back: 15, forward: 30 });
+});
+
+test('controlador: «Reproducir» desde cero sin nube empieza por el capítulo guardado', async () => {
+  const { ctrl, state, playAt, calls } = makeController();
+  playAt(2, 50);
+  ctrl.persistCurrent();
+  state.currentIndex = -1;
+  assert.equal(ctrl.play(), true);
+  await new Promise(r => setTimeout(r, 0));
+  assert.deepEqual(calls.at(-1), ['playTrack', 2, undefined]);
+});

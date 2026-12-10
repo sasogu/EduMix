@@ -128,6 +128,10 @@ Puedes usarla totalmente en local (sin nube) o activar la sincronización para m
 
 - Estructura
   - `index.html`, `styles.css`, `app.js`, `service-worker.js` y `/icons`.
+  - `modules/`: lógica separada por áreas. Audiolibros en tres capas:
+    - `audiobook-progress.js` — almacén puro (progreso por capítulo, velocidad, marcadores, fusión entre dispositivos).
+    - `chapters.js` — lectura de capítulos internos M4B (`chpl`) y MP3 (`CHAP`).
+    - `audiobook-ui.js` — controlador: reanudar, rebobinado, temporizador de capítulo, sincronización ligera y panel. Recibe el reproductor por dependencias, así que se prueba sin navegador.
 - Ejecutar en local
   - Sirve la carpeta con cualquier servidor estático (por ejemplo):
 
