@@ -132,6 +132,7 @@ Puedes usarla totalmente en local (sin nube) o activar la sincronización para m
     - `audiobook-progress.js` — almacén puro (progreso por capítulo, velocidad, marcadores, fusión entre dispositivos).
     - `chapters.js` — lectura de capítulos internos M4B (`chpl`) y MP3 (`CHAP`).
     - `audiobook-ui.js` — controlador: reanudar, rebobinado, temporizador de capítulo, sincronización ligera y panel. Recibe el reproductor por dependencias, así que se prueba sin navegador.
+  - Nube: `dropbox-sync.js` y `webdav-sync.js` son los motores de sincronización; `cloud-ui.js` pinta su estado (pestañas de proveedor, progreso, avisos de pendientes) y gestiona los botones de cada panel. Recibe los motores por getters para evitar dependencias circulares.
 - Ejecutar en local
   - Sirve la carpeta con cualquier servidor estático (por ejemplo):
 

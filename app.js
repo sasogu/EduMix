@@ -6,6 +6,7 @@ import { createTrackCrud } from './modules/track-crud.js';
 import { createWaveformUi } from './modules/waveform-ui.js';
 import { createDropboxSync } from './modules/dropbox-sync.js';
 import { createWebdavSync } from './modules/webdav-sync.js';
+import { createCloudUi } from './modules/cloud-ui.js';
 import {
   createTrackCleanupHelpers,
   trackExistsInPlaylist,
@@ -60,43 +61,11 @@ const installButton = document.getElementById('installButton');
 const themeToggle = document.getElementById('themeToggle');
 const timeModeToggle = document.getElementById('timeModeToggle');
 const loopToggle = document.getElementById('loopToggle');
-const dropboxStatusEl = document.getElementById('dropboxStatus');
-const dropboxProgressEl = document.getElementById('dropboxProgress');
-const dropboxProgressFillEl = document.getElementById('dropboxProgressFill');
-const dropboxConnectBtn = document.getElementById('dropboxConnect');
-const dropboxSyncBtn = document.getElementById('dropboxSync');
-const dropboxDisconnectBtn = document.getElementById('dropboxDisconnect');
 const preferLocalSourceToggle = document.getElementById('preferLocalSource');
 const normalizationToggle = document.getElementById('normToggle');
 const autoSyncToggle = document.getElementById('dropboxAutoSync');
-const cloudOptionsEl = document.getElementById('dropboxOptions');
-const pendingNoticeEl = document.getElementById('dropboxPendingNotice');
-const pendingNoticeTextEl = document.getElementById('dropboxPendingText');
-// Declarado para evitar ReferenceError en usos con optional chaining
-const dropboxRetryFailedBtn = document.getElementById('dropboxRetryFailed');
 const dropboxDeleteFailedBtn = document.getElementById('dropboxDeleteFailed');
-const cloudSyncCard = document.querySelector('.cloud-sync');
-// Selector de proveedor
-const tabDropboxBtn = document.getElementById('tabDropbox');
-const tabWebdavBtn = document.getElementById('tabWebdav');
-const panelDropboxEl = document.getElementById('panelDropbox');
-const panelWebdavEl = document.getElementById('panelWebdav');
-// WebDAV UI
-const webdavStatusEl = document.getElementById('webdavStatus');
-const webdavProgressEl = document.getElementById('webdavProgress');
-const webdavProgressFillEl = document.getElementById('webdavProgressFill');
-const webdavFormEl = document.getElementById('webdavForm');
-const webdavUrlInput = document.getElementById('webdavUrl');
-const webdavUserInput = document.getElementById('webdavUser');
-const webdavPassInput = document.getElementById('webdavPass');
-const webdavConnectBtn = document.getElementById('webdavConnect');
-const webdavConnectedActionsEl = document.getElementById('webdavConnectedActions');
-const webdavSyncBtn = document.getElementById('webdavSync');
-const webdavRetryFailedBtn = document.getElementById('webdavRetryFailed');
-const webdavDisconnectBtn = document.getElementById('webdavDisconnect');
 const webdavAutoSyncToggle = document.getElementById('webdavAutoSync');
-const webdavPendingNoticeEl = document.getElementById('webdavPendingNotice');
-const webdavPendingTextEl = document.getElementById('webdavPendingText');
 const waveformCanvas = document.getElementById('waveformCanvas');
 const waveformMessage = document.getElementById('waveformMessage');
 const waveformContainer = document.querySelector('.waveform');
@@ -121,13 +90,10 @@ const dropboxUsageEl = document.getElementById('dropboxUsage');
 const globalSearchInput = document.getElementById('globalSearch');
 const searchResultsEl = document.getElementById('searchResults');
 const clearLocalCopiesBtn = document.getElementById('clearLocalCopies');
-const dropboxTestConnBtn = document.getElementById('dropboxTestConn');
 const selectAllForSyncBtn = document.getElementById('selectAllForSync');
 const clearSelectedForSyncBtn = document.getElementById('clearSelectedForSync');
 const copySelectionToBtn = document.getElementById('copySelectionTo');
 const moveSelectionToBtn = document.getElementById('moveSelectionTo');
-const dropboxClearPendingBtn = document.getElementById('dropboxClearPending');
-const dropboxForceDeleteBtn = document.getElementById('dropboxForceDelete');
 const eqBassBtn = document.getElementById('eqBassBoost');
 const eqMidBtn = document.getElementById('eqMidBoost');
 const eqTrebleBtn = document.getElementById('eqTrebleBoost');
@@ -924,6 +890,25 @@ function applyFetchedSettings(json) {
   persistLocalPlaylist();
 }
 
+const cloudUi = createCloudUi({
+  state,
+  getDropboxSync: () => dropboxSync,
+  getWebdavSync: () => webdavSync,
+  getSelectedSyncIds: () => selectedForSync,
+  getAllTracks: () => getAllTracks(),
+  ensureLocalTrackUrl: track => ensureLocalTrackUrl(track),
+  getTrackLabel: track => getCleanTrackName(track),
+  renderPlaylist: () => renderPlaylist(),
+  persistLocalPlaylist: () => persistLocalPlaylist(),
+  showAppAlert: (...args) => showAppAlert(...args),
+  showAppConfirm: (...args) => showAppConfirm(...args),
+  formatBytes,
+  sleep,
+});
+const updateDropboxUI = () => cloudUi.updateDropboxUI();
+const updateWebdavUI = () => cloudUi.updateWebdavUI();
+const showDropboxError = message => cloudUi.showDropboxError(message);
+
 const dropboxSync = createDropboxSync({
   state,
   pendingUploads,
@@ -971,129 +956,6 @@ const dropboxSync = createDropboxSync({
   autoSyncToggle,
 });
 
-function showProviderPanel(provider) {
-  if (panelDropboxEl) panelDropboxEl.hidden = provider !== 'dropbox';
-  if (panelWebdavEl) panelWebdavEl.hidden = provider !== 'webdav';
-  if (tabDropboxBtn) {
-    tabDropboxBtn.classList.toggle('active', provider === 'dropbox');
-    tabDropboxBtn.setAttribute('aria-selected', String(provider === 'dropbox'));
-  }
-  if (tabWebdavBtn) {
-    tabWebdavBtn.classList.toggle('active', provider === 'webdav');
-    tabWebdavBtn.setAttribute('aria-selected', String(provider === 'webdav'));
-  }
-  try { localStorage.setItem('edumix-cloud-provider', provider); } catch {}
-}
-
-function updateProviderTabs() {
-  const isWebdav = webdavSync.isConnected();
-  const isDropbox = dropboxSync.isConnected();
-  if (isWebdav && !isDropbox) showProviderPanel('webdav');
-  else if (isDropbox && !isWebdav) showProviderPanel('dropbox');
-}
-
-function updateWebdavUI() {
-  if (!webdavStatusEl) return;
-  updateProviderTabs();
-  if (!webdavSync.isConnected()) {
-    webdavStatusEl.textContent = 'Sin conectar';
-    webdavStatusEl.classList.remove('is-error');
-    if (webdavFormEl) webdavFormEl.hidden = false;
-    if (webdavConnectedActionsEl) webdavConnectedActionsEl.hidden = true;
-    if (webdavProgressEl) { webdavProgressEl.hidden = true; webdavProgressEl.setAttribute('aria-hidden', 'true'); }
-    if (webdavPendingNoticeEl) webdavPendingNoticeEl.hidden = true;
-    cloudSyncCard?.classList.remove('is-syncing', 'is-error');
-    return;
-  }
-  const ss = webdavSync.getState();
-  if (ss.error) {
-    webdavStatusEl.textContent = 'Error de sincronización';
-    webdavStatusEl.classList.add('is-error');
-    cloudSyncCard?.classList.add('is-error');
-  } else {
-    if (ss.isSyncing) {
-      const total = Math.max(0, Number(ss.progressTotal) || 0);
-      const done = Math.max(0, Math.min(total, Number(ss.progressDone) || 0));
-      const bytesTotal = Number(ss.pendingBytesTotal) || 0;
-      const bytesDone = Math.max(0, Math.min(bytesTotal, Number(ss.pendingBytesDone) || 0));
-      const countText = total > 0 ? `${done}/${total}` : '';
-      const bytesText = bytesTotal > 0 ? ` (${formatBytes(bytesDone)} / ${formatBytes(bytesTotal)})` : '';
-      webdavStatusEl.textContent = `Sincronizando…${countText ? ` ${countText}` : ''}${bytesText}`;
-    } else if (ss.largeSyncNotice) {
-      const info = ss.largeSyncNotice;
-      const count = Number(info?.count) || 0;
-      const bytesText = Number(info?.totalBytes) > 0 ? ` (~${formatBytes(info.totalBytes)})` : '';
-      webdavStatusEl.textContent = `Pendiente: ${count} subida${count === 1 ? '' : 's'}${bytesText}.`;
-    } else {
-      webdavStatusEl.textContent = 'Conectado';
-    }
-    webdavStatusEl.classList.remove('is-error');
-    cloudSyncCard?.classList.remove('is-error');
-  }
-  cloudSyncCard?.classList.toggle('is-syncing', ss.isSyncing);
-  // Barra de progreso
-  if (webdavProgressEl && webdavProgressFillEl) {
-    if (ss.isSyncing && ss.progressTotal > 0) {
-      const total = Math.max(1, Number(ss.progressTotal) || 0);
-      const done = Math.max(0, Math.min(total, Number(ss.progressDone) || 0));
-      webdavProgressFillEl.style.width = `${Math.round((done / total) * 100)}%`;
-      webdavProgressEl.hidden = false;
-      webdavProgressEl.setAttribute('aria-hidden', 'false');
-    } else {
-      webdavProgressFillEl.style.width = '0%';
-      webdavProgressEl.hidden = true;
-      webdavProgressEl.setAttribute('aria-hidden', 'true');
-    }
-  }
-  if (webdavFormEl) webdavFormEl.hidden = true;
-  if (webdavConnectedActionsEl) webdavConnectedActionsEl.hidden = false;
-  if (webdavDisconnectBtn) { webdavDisconnectBtn.hidden = false; webdavDisconnectBtn.disabled = ss.isSyncing; }
-  if (webdavAutoSyncToggle) webdavAutoSyncToggle.checked = !!state.autoSync;
-  if (webdavSyncBtn) {
-    const validIds = new Set(state.tracks.map(t => t.id));
-    const count = Array.from(selectedForSync).filter(id => validIds.has(id)).length;
-    webdavSyncBtn.hidden = false;
-    webdavSyncBtn.textContent = count > 0 ? `Sincronizar (${count})` : 'Sincronizar';
-    webdavSyncBtn.disabled = ss.isSyncing;
-  }
-  if (webdavRetryFailedBtn) {
-    const hasFailed = webdavSync.hasFailedUploads();
-    webdavRetryFailedBtn.hidden = !hasFailed;
-    webdavRetryFailedBtn.disabled = ss.isSyncing || !hasFailed;
-  }
-  // Aviso de cambios pendientes
-  if (webdavPendingNoticeEl) {
-    const autoLimit = ss.largeSyncNotice?.reason === 'auto-limit';
-    if (autoLimit && !ss.isSyncing) {
-      const info = ss.largeSyncNotice;
-      const count = Number(info?.count) || 0;
-      const bytesText = Number(info?.totalBytes) > 0 ? ` (~${formatBytes(info.totalBytes)})` : '';
-      if (webdavPendingTextEl) webdavPendingTextEl.textContent = `Sincronización automática pausada: ${count} pista${count === 1 ? '' : 's'} pendientes${bytesText}. Pulsa "Sincronizar".`;
-      webdavPendingNoticeEl.hidden = false;
-    } else {
-      const pending = webdavSync.getPendingChanges();
-      if (!ss.isSyncing && !state.autoSync && (pending.uploads > 0 || pending.deletes > 0 || pending.listsChanged > 0)) {
-        const parts = [];
-        if (pending.uploads > 0) parts.push(`${pending.uploads} subida${pending.uploads !== 1 ? 's' : ''}`);
-        if (pending.deletes > 0) parts.push(`${pending.deletes} eliminación${pending.deletes !== 1 ? 'es' : ''}`);
-        if (pending.listsChanged > 0) parts.push(`${pending.listsChanged} lista${pending.listsChanged !== 1 ? 's' : ''} modificada${pending.listsChanged !== 1 ? 's' : ''}`);
-        if (webdavPendingTextEl) webdavPendingTextEl.textContent = `Cambios pendientes: ${parts.join(', ')}.`;
-        webdavPendingNoticeEl.hidden = false;
-      } else {
-        webdavPendingNoticeEl.hidden = true;
-      }
-    }
-  }
-}
-
-function showWebdavError(msg) {
-  if (webdavStatusEl) {
-    webdavStatusEl.textContent = msg;
-    webdavStatusEl.classList.add('is-error');
-  }
-  if (cloudSyncCard) cloudSyncCard.classList.add('is-error');
-}
-
 const webdavSync = createWebdavSync({
   state,
   pendingUploads,
@@ -1123,12 +985,14 @@ const webdavSync = createWebdavSync({
   ensureSharedTrackReferences,
   ensurePlaylistsInitialized,
   onStatusChange: () => updateWebdavUI(),
-  onError: (msg) => showWebdavError(msg),
+  onError: (msg) => cloudUi.showWebdavError(msg),
   applyFetchedSettings,
   getAudiobookData: () => audiobookUi.exportData(),
   mergeAudiobookData: remote => audiobookUi.mergeRemote(remote),
   ensureEqState,
 });
+
+cloudUi.bindEvents();
 
 const {
   cleanupTrackResources,
@@ -2574,115 +2438,6 @@ try {
   });
 } catch {}
 
-dropboxConnectBtn?.addEventListener('click', () => {
-  dropboxSync.beginAuth().catch(error => {
-    console.error('Error iniciando Dropbox', error);
-    showDropboxError('No se pudo iniciar la autenticación.');
-  });
-});
-
-dropboxSyncBtn?.addEventListener('click', () => {
-  const validIds = new Set(state.tracks.map(t => t.id));
-  const ids = Array.from(selectedForSync).filter(id => validIds.has(id));
-  if (ids.length) {
-    dropboxSync.performSync({ loadRemote: true, onlyTrackIds: ids }).catch(console.error);
-  } else {
-    dropboxSync.performSync({ loadRemote: true }).catch(console.error);
-  }
-});
-
-dropboxDisconnectBtn?.addEventListener('click', () => {
-  dropboxSync.disconnect();
-});
-
-// Opción "subir al reproducir" eliminada: no hay listener
-
-// Limpiar pendientes ya inexistentes en Dropbox
-dropboxClearPendingBtn?.addEventListener('click', async () => {
-  if (dropboxSync.getState().isSyncing) return;
-  try {
-    const token = await dropboxSync.ensureToken();
-    if (!token) { showDropboxError('Conéctate a Dropbox para limpiar pendientes.'); return; }
-    const pending = dropboxSync.getPendingDeletions();
-    const arr = Array.from(pending);
-    if (!arr.length) return;
-    const CHUNK = 50;
-    for (let i = 0; i < arr.length; i += CHUNK) {
-      const slice = arr.slice(i, i + CHUNK);
-      await Promise.all(slice.map(async (path) => {
-        try {
-          const resp = await fetch('https://api.dropboxapi.com/2/files/get_metadata', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ path, include_deleted: true }),
-          });
-          if (resp.ok) {
-            const meta = await resp.json();
-            const tag = meta['.tag'] || '';
-            if (tag === 'deleted') pending.delete(String(path).toLowerCase());
-          } else {
-            const txt = await resp.text().catch(() => '');
-            if (/not_found/i.test(txt)) pending.delete(String(path).toLowerCase());
-          }
-        } catch {}
-      }));
-      await sleep(150);
-    }
-    persistLocalPlaylist();
-    updateDropboxUI();
-  } catch (e) {
-    console.warn('clear pending error', e);
-  }
-});
-
-// Forzar borrado inmediato de pendientes (delete_v2 para cada ruta)
-dropboxForceDeleteBtn?.addEventListener('click', async () => {
-  if (dropboxSync.getState().isSyncing) return;
-  try {
-    const token = await dropboxSync.ensureToken();
-    if (!token) { showDropboxError('Conéctate a Dropbox para borrar pendientes.'); return; }
-    await dropboxSync.forceDeleteRemainder(token);
-  } catch (e) {
-    console.warn('force delete error', e);
-  }
-});
-
-// Probar conexión con Dropbox: distingue red bloqueada vs. OK
-dropboxTestConnBtn?.addEventListener('click', async () => {
-  const markOk = (msg) => {
-    if (dropboxStatusEl) dropboxStatusEl.textContent = msg || 'Conexión con Dropbox: OK';
-    cloudSyncCard?.classList.remove('is-error');
-  };
-  try {
-    // 1) check/app — Dropbox devuelve 400 sin credenciales; basta para confirmar que la red llega
-    const res = await fetch('https://api.dropboxapi.com/2/check/app', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-    if (res.ok) { markOk('Conexión con Dropbox: OK'); return; }
-    // 400/401/403/404 siguen indicando que la ruta de red es accesible
-    if (res.status >= 400 && res.status < 500) {
-      markOk(`Conexión con Dropbox: OK (HTTP ${res.status})`);
-      return;
-    }
-    // Intento 2) check/user
-    const res2 = await fetch('https://api.dropboxapi.com/2/check/user', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    });
-    if (res2.ok || (res2.status >= 400 && res2.status < 500)) {
-      markOk(`Conexión con Dropbox: OK (HTTP ${res2.status})`);
-      return;
-    }
-    showDropboxError('Dropbox responde pero con error.');
-  } catch (e) {
-    showDropboxError('Bloqueo de red/extension hacia Dropbox.');
-    console.debug('Conectividad Dropbox fallida', e);
-  }
-});
-
 // Botón rápido en el aviso de pendientes
 
 // Opción "descargar solo al reproducir" eliminada: sin listener
@@ -2870,87 +2625,6 @@ normalizationToggle?.addEventListener('change', () => {
   // Se guarda en Dropbox junto al resto de ajustes en la próxima sync
 });
 
-autoSyncToggle?.addEventListener('change', () => {
-  state.autoSync = !!autoSyncToggle.checked;
-  if (webdavAutoSyncToggle) webdavAutoSyncToggle.checked = state.autoSync;
-  persistLocalPlaylist();
-  if (!state.autoSync && dropboxSync.getState().largeSyncNotice) {
-    dropboxSync.getState().largeSyncNotice = null;
-    updateDropboxUI();
-  }
-  if (!state.autoSync && webdavSync.getState().largeSyncNotice) {
-    webdavSync.getState().largeSyncNotice = null;
-    updateWebdavUI();
-  }
-});
-
-webdavAutoSyncToggle?.addEventListener('change', () => {
-  state.autoSync = !!webdavAutoSyncToggle.checked;
-  if (autoSyncToggle) autoSyncToggle.checked = state.autoSync;
-  persistLocalPlaylist();
-  if (!state.autoSync && webdavSync.getState().largeSyncNotice) {
-    webdavSync.getState().largeSyncNotice = null;
-    updateWebdavUI();
-  }
-});
-
-// Tabs de proveedor
-tabDropboxBtn?.addEventListener('click', () => showProviderPanel('dropbox'));
-tabWebdavBtn?.addEventListener('click', () => showProviderPanel('webdav'));
-
-// WebDAV: conectar
-webdavConnectBtn?.addEventListener('click', async () => {
-  const serverUrl = webdavUrlInput?.value?.trim() || '';
-  const username = webdavUserInput?.value?.trim() || '';
-  const appPassword = webdavPassInput?.value?.trim() || '';
-  if (!serverUrl || !username || !appPassword) {
-    showWebdavError('Rellena todos los campos antes de conectar.');
-    return;
-  }
-  webdavConnectBtn.disabled = true;
-  webdavConnectBtn.textContent = 'Conectando…';
-  try {
-    const ok = await webdavSync.configure({ serverUrl, username, appPassword });
-    if (ok) {
-      if (webdavPassInput) webdavPassInput.value = '';
-      updateWebdavUI();
-      webdavSync.performSync({ loadRemote: true }).catch(console.error);
-    }
-  } finally {
-    webdavConnectBtn.disabled = false;
-    webdavConnectBtn.textContent = 'Conectar';
-  }
-});
-
-// WebDAV: sincronizar (todo o solo seleccionados)
-webdavSyncBtn?.addEventListener('click', () => {
-  const validIds = new Set(state.tracks.map(t => t.id));
-  const ids = Array.from(selectedForSync).filter(id => validIds.has(id));
-  if (ids.length) {
-    webdavSync.performSync({ loadRemote: true, onlyTrackIds: ids }).catch(console.error);
-  } else {
-    webdavSync.performSync({ loadRemote: true }).catch(console.error);
-  }
-});
-
-// WebDAV: desconectar
-webdavDisconnectBtn?.addEventListener('click', () => {
-  webdavSync.disconnect();
-  updateWebdavUI();
-});
-
-// WebDAV: reintentar fallidas
-webdavRetryFailedBtn?.addEventListener('click', async () => {
-  if (webdavSync.getState().isSyncing) return;
-  const failed = getAllTracks().filter(t => !t.webdavPath && t._sync === 'error');
-  if (!failed.length) return;
-  await Promise.allSettled(failed.map(t => ensureLocalTrackUrl(t)));
-  failed.forEach(t => { t._sync = 'queued'; });
-  renderPlaylist();
-  webdavSync.performSync({ loadRemote: false, onlyTrackIds: failed.map(t => t.id) }).catch(console.error);
-});
-
-
 pagerNextBtn?.addEventListener('click', () => {
   if (state.viewPageSize <= 0) return;
   const size = state.viewPageSize;
@@ -2959,61 +2633,6 @@ pagerNextBtn?.addEventListener('click', () => {
   state.viewPageIndex = Math.min(pages - 1, (state.viewPageIndex || 0) + 1);
   renderPlaylist();
   persistLocalPlaylist();
-});
-
-dropboxRetryFailedBtn?.addEventListener('click', async () => {
-  if (dropboxSync.getState().isSyncing) return;
-  const failed = getAllTracks().filter(t => !t.dropboxPath && t._sync === 'error');
-  if (!failed.length) return;
-  // Intenta rehidratar URL local desde IndexedDB/pendingUploads
-  await Promise.allSettled(failed.map(t => ensureLocalTrackUrl(t)));
-  failed.forEach(t => { t._sync = 'queued'; });
-  renderPlaylist();
-  dropboxSync.performSync({ loadRemote: false, onlyTrackIds: failed.map(t => t.id) }).catch(console.error);
-});
-
-document.getElementById('dropboxCheckMissing')?.addEventListener('click', async (event) => {
-  const btn = event.currentTarget;
-  if (!dropboxSync.isConnected()) { await showAppAlert('Conecta primero con Dropbox.', { title: 'Comprobar Dropbox' }); return; }
-  if (dropboxSync.getState().isSyncing) return;
-  btn.disabled = true;
-  const label = btn.textContent;
-  btn.textContent = 'Comprobando…';
-  try {
-    const { missing, total } = await dropboxSync.findMissingRemoteTracks();
-    if (!missing.length) {
-      await showAppAlert(`Las ${total} pistas con archivo en Dropbox existen. No hay nada que reparar.`, { title: 'Comprobar Dropbox' });
-      return;
-    }
-    // ¿Cuáles tienen copia local (IndexedDB) para volver a subirlas?
-    const recoverable = [];
-    const lost = [];
-    for (const t of missing) {
-      const ok = await ensureLocalTrackUrl(t).catch(() => false);
-      (ok ? recoverable : lost).push(t);
-    }
-    const names = list => list.slice(0, 8).map(t => `• ${getCleanTrackName(t) || t.name}`).join('\n') + (list.length > 8 ? `\n… y ${list.length - 8} más` : '');
-    let msg = `${missing.length} de ${total} pistas apuntan a un archivo que ya no existe en Dropbox.`;
-    if (recoverable.length) msg += `\n\nSe pueden volver a subir desde este dispositivo (${recoverable.length}):\n${names(recoverable)}`;
-    if (lost.length) msg += `\n\nSin copia local, no se pueden recuperar (${lost.length}):\n${names(lost)}`;
-    msg += '\n\n¿Reparar? Las recuperables se vuelven a subir; las perdidas se quedan marcadas «No está en Dropbox» (no se borran).';
-    const go = await showAppConfirm(msg, { title: 'Comprobar Dropbox', confirmText: 'Reparar' });
-    lost.forEach(t => { t._missingRemote = true; });
-    if (!go) { renderPlaylist(); return; }
-    recoverable.forEach(t => {
-      t.dropboxPath = null; t.dropboxRev = null; t.dropboxSize = null; t.dropboxUpdatedAt = null;
-      t.isRemote = false; t.urlExpiresAt = 0; t._sync = 'queued'; t._missingRemote = false;
-    });
-    persistLocalPlaylist();
-    renderPlaylist();
-    if (recoverable.length) dropboxSync.performSync({ loadRemote: false, onlyTrackIds: recoverable.map(t => t.id) }).catch(console.error);
-  } catch (error) {
-    console.error(error);
-    await showAppAlert(`No se pudo comprobar: ${error?.message || error}`, { title: 'Comprobar Dropbox' });
-  } finally {
-    btn.disabled = false;
-    btn.textContent = label;
-  }
 });
 
 dropboxDeleteFailedBtn?.addEventListener('click', async () => {
@@ -4398,146 +4017,6 @@ function loadLocalPlaylist() {
 }
 
 
-function updateDropboxUI() {
-  if (!dropboxStatusEl || !cloudSyncCard) {
-    return;
-  }
-  if (!dropboxSync.isConnected()) {
-    dropboxStatusEl.textContent = 'Sin conectar';
-    dropboxStatusEl.classList.remove('is-error');
-    dropboxSyncBtn.hidden = true;
-    dropboxDisconnectBtn.hidden = true;
-    if (dropboxRetryFailedBtn) {
-      dropboxRetryFailedBtn.hidden = true;
-    }
-    dropboxConnectBtn.hidden = false;
-    cloudSyncCard.classList.remove('is-syncing', 'is-error');
-    if (cloudOptionsEl) cloudOptionsEl.hidden = true;
-    if (pendingNoticeEl) pendingNoticeEl.hidden = true;
-    updateProviderTabs();
-    return;
-  }
-  const syncState = dropboxSync.getState();
-  if (syncState.error) {
-    dropboxStatusEl.textContent = 'Error de sincronización';
-    dropboxStatusEl.classList.add('is-error');
-    cloudSyncCard.classList.add('is-error');
-  } else {
-    if (syncState.isSyncing) {
-      const total = Math.max(0, Number(syncState.progressTotal) || 0);
-      const done = Math.max(0, Math.min(total, Number(syncState.progressDone) || 0));
-      const bytesTotal = Number(syncState.pendingBytesTotal) || 0;
-      const bytesDone = Math.max(0, Math.min(bytesTotal, Number(syncState.pendingBytesDone) || 0));
-      const countText = total > 0 ? `${done}/${total}` : '';
-      const bytesText = bytesTotal > 0 ? ` (${formatBytes(bytesDone)} / ${formatBytes(bytesTotal)})` : '';
-      dropboxStatusEl.textContent = `Sincronizando…${countText ? ` ${countText}` : ''}${bytesText}`;
-    } else if (syncState.largeSyncNotice) {
-      const info = syncState.largeSyncNotice;
-      const count = Number(info?.count) || 0;
-      const bytesText = Number(info?.totalBytes) > 0 ? ` (~${formatBytes(info.totalBytes)})` : '';
-      dropboxStatusEl.textContent = `Pendiente: ${count} subida${count === 1 ? '' : 's'}${bytesText}.`;
-    } else {
-      dropboxStatusEl.textContent = 'Conectado';
-    }
-    dropboxStatusEl.classList.remove('is-error');
-    cloudSyncCard.classList.remove('is-error');
-  }
-  cloudSyncCard.classList.toggle('is-syncing', syncState.isSyncing);
-  // Barra de progreso visual
-  if (dropboxProgressEl && dropboxProgressFillEl) {
-    if (syncState.isSyncing && syncState.progressTotal > 0) {
-      const total = Math.max(1, Number(syncState.progressTotal) || 0);
-      const done = Math.max(0, Math.min(total, Number(syncState.progressDone) || 0));
-      const pct = Math.round((done / total) * 100);
-      dropboxProgressFillEl.style.width = pct + '%';
-      dropboxProgressEl.hidden = false;
-      dropboxProgressEl.setAttribute('aria-hidden', 'false');
-    } else {
-      dropboxProgressFillEl.style.width = '0%';
-      dropboxProgressEl.hidden = true;
-      dropboxProgressEl.setAttribute('aria-hidden', 'true');
-    }
-  }
-  dropboxConnectBtn.hidden = true;
-  dropboxSyncBtn.hidden = false;
-  dropboxDisconnectBtn.hidden = false;
-  dropboxDisconnectBtn.disabled = syncState.isSyncing;
-  if (dropboxTestConnBtn) { dropboxTestConnBtn.hidden = false; dropboxTestConnBtn.disabled = syncState.isSyncing; }
-  if (cloudOptionsEl) cloudOptionsEl.hidden = false;
-  if (autoSyncToggle) autoSyncToggle.checked = !!state.autoSync;
-  {
-    const validIds = new Set(state.tracks.map(t => t.id));
-    const count = Array.from(selectedForSync).filter(id => validIds.has(id)).length;
-    dropboxSyncBtn.textContent = count > 0 ? `Sincronizar (${count})` : 'Sincronizar';
-    dropboxSyncBtn.disabled = syncState.isSyncing;
-  }
-  if (dropboxRetryFailedBtn || dropboxDeleteFailedBtn) {
-    const hasFailed = dropboxSync.hasFailedUploads();
-    if (dropboxRetryFailedBtn) {
-      dropboxRetryFailedBtn.hidden = !hasFailed;
-      dropboxRetryFailedBtn.disabled = syncState.isSyncing || !hasFailed;
-    }
-    if (dropboxDeleteFailedBtn) {
-      dropboxDeleteFailedBtn.hidden = !hasFailed;
-      dropboxDeleteFailedBtn.disabled = syncState.isSyncing || !hasFailed;
-    }
-  }
-  if (dropboxClearPendingBtn) {
-    const hasPend = dropboxSync.getPendingDeletions().size > 0;
-    dropboxClearPendingBtn.hidden = false;
-    dropboxClearPendingBtn.disabled = syncState.isSyncing || !hasPend;
-  }
-  if (typeof dropboxForceDeleteBtn !== 'undefined' && dropboxForceDeleteBtn) {
-    const hasPend = dropboxSync.getPendingDeletions().size > 0;
-    dropboxForceDeleteBtn.hidden = false;
-    dropboxForceDeleteBtn.disabled = syncState.isSyncing || !hasPend;
-  }
-
-  // Aviso de cambios pendientes en modo manual
-  if (pendingNoticeEl) {
-    const autoLimit = syncState.largeSyncNotice && syncState.largeSyncNotice.reason === 'auto-limit';
-    if (autoLimit && !syncState.isSyncing) {
-      const info = syncState.largeSyncNotice;
-      const count = Number(info?.count) || 0;
-      const bytesText = Number(info?.totalBytes) > 0 ? ` (~${formatBytes(info.totalBytes)})` : '';
-      const text = `Sincronización automática pausada: ${count} pista${count === 1 ? '' : 's'} pendientes${bytesText}. Pulsa “Sincronizar ahora”.`;
-      if (pendingNoticeTextEl) {
-        pendingNoticeTextEl.textContent = text;
-      } else {
-        pendingNoticeEl.textContent = text;
-      }
-      pendingNoticeEl.hidden = false;
-    } else {
-      const pending = dropboxSync.getPendingChanges();
-      if (!syncState.isSyncing && !state.autoSync && (pending.uploads > 0 || pending.deletes > 0 || pending.listsChanged > 0)) {
-        const parts = [];
-        if (pending.uploads > 0) parts.push(`${pending.uploads} subida${pending.uploads !== 1 ? 's' : ''}`);
-        if (pending.deletes > 0) parts.push(`${pending.deletes} eliminación${pending.deletes !== 1 ? 'es' : ''}`);
-        if (pending.listsChanged > 0) parts.push(`${pending.listsChanged} lista${pending.listsChanged !== 1 ? 's' : ''} modificada${pending.listsChanged !== 1 ? 's' : ''}`);
-        if (pendingNoticeTextEl) {
-          pendingNoticeTextEl.textContent = `Cambios pendientes: ${parts.join(', ')}.`;
-        } else {
-          pendingNoticeEl.textContent = `Cambios pendientes: ${parts.join(', ')}.`;
-        }
-        pendingNoticeEl.hidden = false;
-      } else {
-        pendingNoticeEl.hidden = true;
-      }
-    }
-  }
-}
-
-function showDropboxError(message) {
-  if (dropboxStatusEl) {
-    dropboxStatusEl.textContent = message;
-    dropboxStatusEl.classList.add('is-error');
-  }
-  if (cloudSyncCard) {
-    cloudSyncCard.classList.add('is-error');
-  }
-  updateProviderTabs();
-}
-
 // ========== Cover art (ID3 APIC) ==========
 const _placeholderCoverCache = new Map();
 function getPlaceholderCover(size = 72) {
@@ -5035,13 +4514,7 @@ async function initialize() {
   });
   fadeValue.textContent = `${state.fadeDuration.toFixed(1).replace(/\.0$/, '')} s`;
   // Seleccionar el panel del proveedor activo al arrancar
-  try {
-    const stored = localStorage.getItem('edumix-cloud-provider');
-    if (webdavSync.isConnected()) showProviderPanel('webdav');
-    else if (dropboxSync.isConnected()) showProviderPanel('dropbox');
-    else if (stored === 'webdav') showProviderPanel('webdav');
-    else showProviderPanel('dropbox');
-  } catch { showProviderPanel('dropbox'); }
+  cloudUi.restoreProviderPanel();
 
   if (webdavSync.isConnected()) {
     webdavSync.performSync({ loadRemote: true }).catch(console.error);
