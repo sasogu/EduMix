@@ -7,6 +7,7 @@ import { createWaveformUi } from './modules/waveform-ui.js';
 import { createDropboxSync } from './modules/dropbox-sync.js';
 import { createWebdavSync } from './modules/webdav-sync.js';
 import { createCloudUi } from './modules/cloud-ui.js';
+import { createAudioEngine, normalizeEqBoost, computeNormalizationFromPeaks } from './modules/audio-engine.js';
 import {
   createTrackCleanupHelpers,
   trackExistsInPlaylist,
@@ -383,49 +384,24 @@ function invalidateShuffle() {
   order.reset();
 }
 
-let audioContext = null;
-const players = [];
-
-// iOS/iPadOS suspende el AudioContext en segundo plano salvo que la sesión de
-// audio sea 'playback' (navigator.audioSession, Safari 16.4+). Sin esa API
-// reproducimos directamente con el elemento <audio> (sin fundidos ni EQ).
-const IS_IOS = typeof navigator !== 'undefined' && (
-  /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
-  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-);
-let IOS_AUDIO_SESSION = false;
-try {
-  if (IS_IOS && navigator.audioSession) {
-    navigator.audioSession.type = 'playback';
-    IOS_AUDIO_SESSION = true;
-  }
-} catch {}
-// ?audio=direct | ?audio=webaudio fuerzan un modo en iOS; ?audio=auto vuelve al automático
-const AUDIO_MODE_OVERRIDE = (() => {
-  try {
-    const param = new URLSearchParams(location.search).get('audio');
-    if (param === 'webaudio' || param === 'direct') localStorage.setItem('edumix.audioMode', param);
-    if (param === 'auto') localStorage.removeItem('edumix.audioMode');
-    return localStorage.getItem('edumix.audioMode');
-  } catch { return null; }
-})();
-const DIRECT_AUDIO_MODE = IS_IOS && (
-  AUDIO_MODE_OVERRIDE === 'direct' ||
-  (AUDIO_MODE_OVERRIDE !== 'webaudio' && !IOS_AUDIO_SESSION)
-);
-
-// Imita la API mínima de AudioParam usada por los fundidos, sobre audio.volume.
-function createVolumeParam(audio) {
-  const clamp = v => Math.max(0, Math.min(1, Number(v) || 0));
-  return {
-    get value() { return audio.volume; },
-    set value(v) { try { audio.volume = clamp(v); } catch {} },
-    setValueAtTime(v) { this.value = v; },
-    linearRampToValueAtTime(v) { this.value = v; },
-    setTargetAtTime(v) { this.value = v; },
-    cancelScheduledValues() {},
-  };
-}
+const audioEngine = createAudioEngine({
+  isPlaying: () => state.isPlaying,
+  getPlaybackRate: () => getEffectiveRate(),
+  getEqState: () => ensureEqState(),
+  onTimeUpdate: (player) => {
+    handleWaveformProgress(player);
+    updateTimeDisplay(player);
+    // En modo directo no se guarda la posición ni el progreso de audiolibro (comportamiento heredado)
+    if (audioEngine.directMode) return;
+    persistResumePosition(player);
+    audiobookUi.onTimeUpdate(player);
+  },
+  onMetadata: (player) => handleWaveformMetadata(player),
+  onError: (player) => handlePlayerError(player),
+});
+const players = audioEngine.players;
+const IS_IOS = audioEngine.isIOS;
+const DIRECT_AUDIO_MODE = audioEngine.directMode;
 let activePlayerIndex = 0;
 let dragIndex = null;
 let deferredPrompt = null;
@@ -477,8 +453,6 @@ const MAX_WAVEFORM_CONCURRENCY = 1;
 const WAVEFORM_MAX_SOURCE_BYTES = 32 * 1024 * 1024; // evita decodificar pistas >32 MB
 const WAVEFORM_MAX_SOURCE_DURATION = 20 * 60; // evita decodificar pistas >20 min
 const COVER_ART_MAX_SOURCE_BYTES = 1 * 1024 * 1024; // 1 MB es suficiente para las cabeceras ID3
-const EQ_BAND_BOOST = { bass: 6, mid: 4, treble: 6 };
-const EQ_SMOOTHING = 0.12;
 const IDB_CONFIG = {
   name: 'edumix-media',
   version: 1,
@@ -1331,47 +1305,12 @@ function ensureEqState() {
   return state.eqBoost;
 }
 
-function normalizeEqBoost(value) {
-  if (!value || typeof value !== 'object') {
-    return { bass: false, mid: false, treble: false };
-  }
-  return {
-    bass: !!value.bass,
-    mid: !!value.mid,
-    treble: !!value.treble,
-  };
-}
-
 function applyEqSettings(player) {
-  if (!player || !player.eq) {
-    return;
-  }
-  const eqState = ensureEqState();
-  const ctx = audioContext;
-  const now = ctx?.currentTime || 0;
-  const bands = ['bass', 'mid', 'treble'];
-  bands.forEach(band => {
-    const filter = player.eq[band];
-    if (!filter) {
-      return;
-    }
-    const target = eqState[band] ? EQ_BAND_BOOST[band] || 0 : 0;
-    try {
-      if (ctx && typeof filter.gain.setTargetAtTime === 'function') {
-        filter.gain.setTargetAtTime(target, now, EQ_SMOOTHING);
-      } else if (typeof filter.gain.setValueAtTime === 'function' && ctx) {
-        filter.gain.setValueAtTime(target, now);
-      } else {
-        filter.gain.value = target;
-      }
-    } catch {
-      filter.gain.value = target;
-    }
-  });
+  audioEngine.applyEq(player);
 }
 
 function applyEqSettingsToAll() {
-  players.forEach(player => applyEqSettings(player));
+  audioEngine.applyEqToAll();
 }
 
 function setEqButtonState(button, active) {
@@ -1623,78 +1562,8 @@ async function extractPeaks(buffer, buckets) {
 }
 
 
-function createPlayer() {
-  const audio = new Audio();
-  audio.preload = 'auto';
-  audio.crossOrigin = 'anonymous';
-  // Velocidad y tono
-  try {
-    audio.playbackRate = getEffectiveRate();
-    if ('preservesPitch' in audio) audio.preservesPitch = true;
-    if ('mozPreservesPitch' in audio) audio.mozPreservesPitch = true;
-    if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = true;
-  } catch {}
-  if (DIRECT_AUDIO_MODE) {
-    const player = { audio, gain: { gain: createVolumeParam(audio) }, compressor: null, eq: null, stopTimeout: null, advanceHandler: null, trackId: null };
-    audio.addEventListener('timeupdate', () => {
-      handleWaveformProgress(player);
-      updateTimeDisplay(player);
-    });
-    audio.addEventListener('loadedmetadata', () => handleWaveformMetadata(player));
-    audio.addEventListener('error', () => handlePlayerError(player));
-    return player;
-  }
-
-  const ctx = getAudioContext();
-  const source = ctx.createMediaElementSource(audio);
-  const eq = {
-    bass: ctx.createBiquadFilter(),
-    mid: ctx.createBiquadFilter(),
-    treble: ctx.createBiquadFilter(),
-  };
-  try {
-    eq.bass.type = 'lowshelf';
-    eq.bass.frequency.value = 120;
-    eq.bass.gain.value = 0;
-  } catch {}
-  try {
-    eq.mid.type = 'peaking';
-    eq.mid.frequency.value = 1000;
-    eq.mid.Q.value = 1.1;
-    eq.mid.gain.value = 0;
-  } catch {}
-  try {
-    eq.treble.type = 'highshelf';
-    eq.treble.frequency.value = 6000;
-    eq.treble.gain.value = 0;
-  } catch {}
-  const gain = ctx.createGain();
-  gain.gain.value = 0;
-  const compressor = ctx.createDynamicsCompressor();
-  try {
-    compressor.threshold.value = -6;
-    compressor.knee.value = 4;
-    compressor.ratio.value = 4;
-    compressor.attack.value = 0.01;
-    compressor.release.value = 0.25;
-  } catch {}
-  source.connect(eq.bass);
-  eq.bass.connect(eq.mid);
-  eq.mid.connect(eq.treble);
-  eq.treble.connect(gain);
-  gain.connect(compressor);
-  compressor.connect(ctx.destination);
-  const player = { audio, gain, compressor, eq, stopTimeout: null, advanceHandler: null, trackId: null };
-  applyEqSettings(player);
-  audio.addEventListener('timeupdate', () => { handleWaveformProgress(player); updateTimeDisplay(player); persistResumePosition(player); audiobookUi.onTimeUpdate(player); });
-  audio.addEventListener('loadedmetadata', () => handleWaveformMetadata(player));
-  audio.addEventListener('error', () => handlePlayerError(player));
-  return player;
-}
-
 function ensurePlayers() {
-  if (players.length >= 2) return;
-  players.push(createPlayer(), createPlayer());
+  audioEngine.ensurePlayers();
 }
 
 function cancelAutoAdvance(player) {
@@ -1746,16 +1615,7 @@ function scheduleAutoAdvance(player, index) {
 }
 
 function getAudioContext() {
-  if (!audioContext) {
-    audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    // iOS pasa a 'interrupted' con llamadas o Siri; al terminar hay que reanudar
-    audioContext.addEventListener?.('statechange', () => {
-      if (state.isPlaying && audioContext.state !== 'running' && audioContext.state !== 'closed') {
-        audioContext.resume().catch(() => {});
-      }
-    });
-  }
-  return audioContext;
+  return audioEngine.getContext();
 }
 
 async function updateFooterVersion() {
@@ -1771,20 +1631,16 @@ async function updateFooterVersion() {
 }
 
 function audioNow() {
-  return DIRECT_AUDIO_MODE ? 0 : getAudioContext().currentTime;
+  return audioEngine.now();
 }
 
-async function ensureContextRunning() {
-  if (DIRECT_AUDIO_MODE) return;
-  const ctx = getAudioContext();
-  if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
-    try { await ctx.resume(); } catch (error) { console.warn('No se pudo reanudar el AudioContext', error); }
-  }
+function ensureContextRunning() {
+  return audioEngine.ensureRunning();
 }
 
 // Reintento al volver a primer plano, por si la interrupción terminó en segundo plano
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && state.isPlaying && audioContext) {
+  if (document.visibilityState === 'visible' && state.isPlaying && audioEngine.hasContext()) {
     ensureContextRunning();
   }
   // Audiolibros: sube el progreso al salir y trae el de otros dispositivos al volver
@@ -3145,13 +3001,13 @@ function stopPlayback(options = {}) {
   }
   
   if (players.length) {
-    const now = audioContext ? audioNow() : 0;
+    const now = audioEngine.hasContext() ? audioNow() : 0;
     players.forEach(player => {
       cancelAutoAdvance(player);
       player.audio.onended = null;
       player.audio.pause();
       player.audio.currentTime = 0;
-      if (audioContext) {
+      if (audioEngine.hasContext()) {
         player.gain.gain.setValueAtTime(0, now);
       }
       window.clearTimeout(player.stopTimeout);
@@ -4145,23 +4001,6 @@ function updateCoverArtDisplay(track) {
   coverArtImg.hidden = false;
   nowPlayingSectionEl?.classList.add('has-cover');
   nowPlayingRowEl?.classList.add('has-cover');
-}
-
-// ========= Normalización de volumen =========
-const NORMALIZATION_TARGET_PEAK = 0.9; // objetivo relativo [0..1]
-const NORMALIZATION_MAX_GAIN = 3.16; // ~ +10 dB
-
-function computeNormalizationFromPeaks(peaks) {
-  if (!Array.isArray(peaks) || !peaks.length) return 1;
-  let maxAbs = 0;
-  for (let i = 0; i < peaks.length; i += 1) {
-    const p = peaks[i];
-    const hi = Math.max(Math.abs(p[0] || 0), Math.abs(p[1] || 0));
-    if (hi > maxAbs) maxAbs = hi;
-  }
-  if (!Number.isFinite(maxAbs) || maxAbs <= 0) return 1;
-  const gain = NORMALIZATION_TARGET_PEAK / maxAbs;
-  return Math.min(Math.max(gain, 0.25), NORMALIZATION_MAX_GAIN);
 }
 
 function updateNowRatingUI(trackOverride = null) {

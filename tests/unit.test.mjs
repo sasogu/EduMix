@@ -10,6 +10,7 @@ import { buildPlaylistSnapshot, parseSnapshotPlaylists, createDebouncedWriter } 
 import { createPlaylistState } from '../modules/playlist-state.js';
 import { createMetadataLookup } from '../modules/metadata-lookup.js';
 import { extractId3TextFrames } from '../modules/id3.js';
+import { createAudioEngine, detectAudioMode, normalizeEqBoost, computeNormalizationFromPeaks, EQ_BAND_BOOST } from '../modules/audio-engine.js';
 import { formatDuration, getCleanTrackName, getTrackArtist, getTrackDisplayTitle, repairMojibake, applySpanishHeuristics, maybeInferArtistFromName } from '../modules/track-display.js';
 
 function fakeStorage() {
@@ -872,4 +873,152 @@ test('controlador: «Reproducir» desde cero sin nube empieza por el capítulo g
   assert.equal(ctrl.play(), true);
   await new Promise(r => setTimeout(r, 0));
   assert.deepEqual(calls.at(-1), ['playTrack', 2, undefined]);
+});
+
+// ---------- Motor de audio ----------
+
+function fakeAudioParam(value = 0) {
+  const param = { value, calls: [] };
+  param.setTargetAtTime = (v, t, k) => { param.value = v; param.calls.push(['target', v, t, k]); };
+  param.setValueAtTime = (v) => { param.value = v; };
+  return param;
+}
+
+function fakeAudioContextClass() {
+  const created = [];
+  class FakeCtx {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 5;
+      this.destination = { name: 'destination' };
+      this.listeners = {};
+      this.resumes = 0;
+      this.links = [];
+      created.push(this);
+    }
+    addEventListener(type, fn) { this.listeners[type] = fn; }
+    resume() { this.resumes += 1; this.state = 'running'; return Promise.resolve(); }
+    node(name, extra = {}) {
+      const ctx = this;
+      return { name, ...extra, connect(target) { ctx.links.push([name, target.name]); } };
+    }
+    createMediaElementSource() { return this.node('source'); }
+    createBiquadFilter() {
+      const n = this.links.length + Math.random();
+      return this.node(`biquad-${n}`, { frequency: fakeAudioParam(), Q: fakeAudioParam(), gain: fakeAudioParam() });
+    }
+    createGain() { return this.node('gain', { gain: fakeAudioParam(1) }); }
+    createDynamicsCompressor() {
+      return this.node('compressor', { threshold: fakeAudioParam(), knee: fakeAudioParam(), ratio: fakeAudioParam(), attack: fakeAudioParam(), release: fakeAudioParam() });
+    }
+  }
+  return { FakeCtx, created };
+}
+
+function fakeAudioElement() {
+  const listeners = {};
+  return { volume: 1, preservesPitch: false, listeners, addEventListener(t, fn) { listeners[t] = fn; } };
+}
+
+const IPAD = { userAgent: 'Mozilla/5.0 (Macintosh)', platform: 'MacIntel', maxTouchPoints: 5 };
+const DESKTOP = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', platform: 'Linux x86_64', maxTouchPoints: 0 };
+
+test('motor de audio: modo directo solo en iOS sin audioSession o forzado', () => {
+  assert.equal(detectAudioMode({ navigator: DESKTOP, search: '', storage: fakeStorage() }).directMode, false);
+  assert.equal(detectAudioMode({ navigator: { ...IPAD }, search: '', storage: fakeStorage() }).directMode, true);
+  const withSession = { ...IPAD, audioSession: { type: 'auto' } };
+  assert.equal(detectAudioMode({ navigator: withSession, search: '', storage: fakeStorage() }).directMode, false);
+  assert.equal(withSession.audioSession.type, 'playback');
+  const storage = fakeStorage();
+  assert.equal(detectAudioMode({ navigator: { ...IPAD, audioSession: {} }, search: '?audio=direct', storage }).directMode, true);
+  // se recuerda hasta ?audio=auto
+  assert.equal(detectAudioMode({ navigator: { ...IPAD, audioSession: {} }, search: '', storage }).directMode, true);
+  assert.equal(detectAudioMode({ navigator: { ...IPAD, audioSession: {} }, search: '?audio=auto', storage }).directMode, false);
+  assert.equal(detectAudioMode({ navigator: { ...IPAD }, search: '?audio=webaudio', storage: fakeStorage() }).directMode, false);
+});
+
+test('motor de audio: Web Audio monta EQ → ganancia → compresor y aplica el EQ', () => {
+  const { FakeCtx, created } = fakeAudioContextClass();
+  const eq = { bass: true, mid: false, treble: true };
+  const seen = [];
+  const engine = createAudioEngine({
+    navigator: DESKTOP, search: '', storage: fakeStorage(), AudioContextImpl: FakeCtx,
+    createAudio: fakeAudioElement, getPlaybackRate: () => 1.5, getEqState: () => eq,
+    onTimeUpdate: p => seen.push(['time', p]), onMetadata: p => seen.push(['meta', p]), onError: p => seen.push(['error', p]),
+  });
+  engine.ensurePlayers();
+  engine.ensurePlayers();
+  assert.equal(engine.players.length, 2);
+  assert.equal(created.length, 1, 'un solo AudioContext');
+  const [p] = engine.players;
+  assert.equal(p.audio.playbackRate, 1.5);
+  assert.equal(p.audio.preservesPitch, true);
+  assert.equal(p.gain.gain.value, 0, 'empieza en silencio para el fundido');
+  assert.equal(p.eq.bass.type, 'lowshelf');
+  assert.equal(p.eq.mid.type, 'peaking');
+  assert.equal(p.eq.treble.type, 'highshelf');
+  assert.equal(p.eq.bass.gain.value, EQ_BAND_BOOST.bass);
+  assert.equal(p.eq.mid.gain.value, 0);
+  assert.equal(p.eq.treble.gain.value, EQ_BAND_BOOST.treble);
+  const links = created[0].links;
+  assert.deepEqual(links.slice(-2), [['gain', 'compressor'], ['compressor', 'destination']]);
+  eq.bass = false;
+  engine.applyEqToAll();
+  assert.equal(engine.players[1].eq.bass.gain.value, 0);
+  p.audio.listeners.timeupdate();
+  p.audio.listeners.loadedmetadata();
+  p.audio.listeners.error();
+  assert.deepEqual(seen.map(([k]) => k), ['time', 'meta', 'error']);
+  assert.equal(seen[0][1], p);
+  assert.equal(engine.now(), 5);
+});
+
+test('motor de audio: modo directo usa audio.volume sin AudioContext', async () => {
+  let constructed = 0;
+  const engine = createAudioEngine({
+    navigator: { ...IPAD }, search: '', storage: fakeStorage(),
+    AudioContextImpl: class { constructor() { constructed += 1; } },
+    createAudio: fakeAudioElement,
+  });
+  assert.equal(engine.directMode, true);
+  engine.ensurePlayers();
+  const [p] = engine.players;
+  assert.equal(p.eq, null);
+  p.gain.gain.linearRampToValueAtTime(0.4);
+  assert.equal(p.audio.volume, 0.4);
+  p.gain.gain.value = 7;
+  assert.equal(p.audio.volume, 1, 'se limita a [0, 1]');
+  assert.equal(engine.now(), 0);
+  await engine.ensureRunning();
+  assert.equal(constructed, 0);
+  assert.equal(engine.hasContext(), false);
+});
+
+test('motor de audio: reanuda el contexto tras una interrupción mientras suena', async () => {
+  const { FakeCtx, created } = fakeAudioContextClass();
+  let playing = true;
+  const engine = createAudioEngine({
+    navigator: DESKTOP, search: '', storage: fakeStorage(), AudioContextImpl: FakeCtx,
+    createAudio: fakeAudioElement, isPlaying: () => playing,
+  });
+  const ctx = engine.getContext();
+  ctx.state = 'interrupted';
+  ctx.listeners.statechange();
+  assert.equal(ctx.resumes, 1);
+  playing = false;
+  ctx.state = 'interrupted';
+  ctx.listeners.statechange();
+  assert.equal(ctx.resumes, 1, 'sin reproducción no se reanuda');
+  await engine.ensureRunning();
+  assert.equal(ctx.resumes, 2);
+  assert.equal(created.length, 1);
+});
+
+test('motor de audio: normalización y EQ guardado', () => {
+  assert.equal(computeNormalizationFromPeaks([]), 1);
+  assert.equal(computeNormalizationFromPeaks([[-0.45, 0.3]]), 2);
+  assert.equal(computeNormalizationFromPeaks([[0, 0.01]]), 3.16);
+  assert.equal(computeNormalizationFromPeaks([[0, 9]]), 0.25);
+  assert.deepEqual(normalizeEqBoost({ bass: 1, extra: true }), { bass: true, mid: false, treble: false });
+  assert.deepEqual(normalizeEqBoost(null), { bass: false, mid: false, treble: false });
 });

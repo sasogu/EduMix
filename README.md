@@ -133,6 +133,7 @@ Puedes usarla totalmente en local (sin nube) o activar la sincronización para m
     - `chapters.js` — lectura de capítulos internos M4B (`chpl`) y MP3 (`CHAP`).
     - `audiobook-ui.js` — controlador: reanudar, rebobinado, temporizador de capítulo, sincronización ligera y panel. Recibe el reproductor por dependencias, así que se prueba sin navegador.
   - Nube: `dropbox-sync.js` y `webdav-sync.js` son los motores de sincronización; `cloud-ui.js` pinta su estado (pestañas de proveedor, progreso, avisos de pendientes) y gestiona los botones de cada panel. Recibe los motores por getters para evitar dependencias circulares.
+  - Audio: `audio-engine.js` detecta el modo (Web Audio o `<audio>` directo en iOS sin `audioSession`), crea el AudioContext y los dos reproductores con la cadena EQ → ganancia → compresor, y aplica el ecualizador. Los fundidos y el avance automático siguen en `app.js`.
 - Ejecutar en local
   - Sirve la carpeta con cualquier servidor estático (por ejemplo):
 
