@@ -7,6 +7,7 @@ import { createWaveformUi } from './modules/waveform-ui.js';
 import { createDropboxSync } from './modules/dropbox-sync.js';
 import { createWebdavSync } from './modules/webdav-sync.js';
 import { createCloudUi } from './modules/cloud-ui.js';
+import { createCompactView } from './modules/compact-view.js';
 import { createAudioEngine, normalizeEqBoost, computeNormalizationFromPeaks } from './modules/audio-engine.js';
 import {
   createTrackCleanupHelpers,
@@ -203,6 +204,9 @@ const state = {
 };
 
 let selectedForSync = new Set();
+// Lista desde la que se reprodujo la pista actual (para la vista compacta)
+let playingPlaylistId = null;
+let compactView = null;
 
 const {
   createPlaylistObject,
@@ -508,6 +512,7 @@ function renderPlaylistPicker() {
   if (!playlistPicker) {
     return;
   }
+  compactView?.refresh();
   const previous = playlistPicker.value;
   playlistPicker.innerHTML = '';
   state.playlists.forEach(playlist => {
@@ -2763,6 +2768,7 @@ async function playTrack(index, options = {}) {
   // Política "subir al reproducir" eliminada: solo sincronización manual
   // Marca como reproducida para permitir descargas/forma de onda bajo política "solo al reproducir"
   track._hasPlayed = true;
+  playingPlaylistId = state.activePlaylistId;
   const { fadeDurationOverride, auto = false } = options;
   // Audiolibro: sin fundido entre capítulos y desde la posición guardada (guarda antes la pista que se deja)
   const { fade, startAt } = audiobookUi.prepareTrackStart(track, options);
@@ -3184,6 +3190,7 @@ queueClearBtn?.addEventListener('click', () => {
 
 function updateControls() {
   renderQueue();
+  compactView?.refresh();
   const activePlaylist = getActivePlaylist();
   const activeIsAuto = !!activePlaylist?.isAuto;
   const nonAutoCount = state.playlists.filter(pl => !pl.isAuto).length;
@@ -4335,6 +4342,14 @@ function setSleepTimer(minutes) {
 sleepTimerSelect?.addEventListener('change', () => setSleepTimer(sleepTimerSelect.value === 'end' ? 'end' : (Number(sleepTimerSelect.value) || 0)));
 
 async function initialize() {
+  compactView = createCompactView({
+    getPlaylists: () => state.playlists,
+    getActivePlaylistId: () => state.activePlaylistId,
+    getPlayingPlaylistId: () => (state.isPlaying || state.isLoadingTrack ? playingPlaylistId : null),
+    setActivePlaylist: id => setActivePlaylist(id),
+    openPlaylistPicker: () => openPlaylistSheet(),
+  });
+  compactView.init();
   updateFooterVersion().catch(console.error);
   loadLocalPlaylist();
   pendingResume = loadResume(localStorage);

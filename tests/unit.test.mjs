@@ -11,6 +11,7 @@ import { createPlaylistState } from '../modules/playlist-state.js';
 import { createMetadataLookup } from '../modules/metadata-lookup.js';
 import { extractId3TextFrames } from '../modules/id3.js';
 import { createAudioEngine, detectAudioMode, normalizeEqBoost, computeNormalizationFromPeaks, EQ_BAND_BOOST } from '../modules/audio-engine.js';
+import { loadPinnedIds, pinnedPlaylists, PINNED_KEY } from '../modules/compact-view.js';
 import { formatDuration, getCleanTrackName, getTrackArtist, getTrackDisplayTitle, repairMojibake, applySpanishHeuristics, maybeInferArtistFromName } from '../modules/track-display.js';
 
 function fakeStorage() {
@@ -1021,4 +1022,19 @@ test('motor de audio: normalización y EQ guardado', () => {
   assert.equal(computeNormalizationFromPeaks([[0, 9]]), 0.25);
   assert.deepEqual(normalizeEqBoost({ bass: 1, extra: true }), { bass: true, mid: false, treble: false });
   assert.deepEqual(normalizeEqBoost(null), { bass: false, mid: false, treble: false });
+});
+
+// ---------- Vista compacta ----------
+
+test('vista compacta: listas fijadas', () => {
+  const storage = fakeStorage();
+  assert.deepEqual(loadPinnedIds(storage), []);
+  storage.setItem(PINNED_KEY, 'no es json');
+  assert.deepEqual(loadPinnedIds(storage), []);
+  storage.setItem(PINNED_KEY, JSON.stringify(['b', 3, '', 'a']));
+  assert.deepEqual(loadPinnedIds(storage), ['b', 'a']);
+  const playlists = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }];
+  // orden de la app, sin listas borradas
+  assert.deepEqual(pinnedPlaylists(playlists, ['b', 'zz', 'a']).map(pl => pl.id), ['a', 'b']);
+  assert.deepEqual(pinnedPlaylists(null, ['a']), []);
 });

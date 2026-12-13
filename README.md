@@ -134,6 +134,7 @@ Puedes usarla totalmente en local (sin nube) o activar la sincronización para m
     - `audiobook-ui.js` — controlador: reanudar, rebobinado, temporizador de capítulo, sincronización ligera y panel. Recibe el reproductor por dependencias, así que se prueba sin navegador.
   - Nube: `dropbox-sync.js` y `webdav-sync.js` son los motores de sincronización; `cloud-ui.js` pinta su estado (pestañas de proveedor, progreso, avisos de pendientes) y gestiona los botones de cada panel. Recibe los motores por getters para evitar dependencias circulares.
   - Audio: `audio-engine.js` detecta el modo (Web Audio o `<audio>` directo en iOS sin `audioSession`), crea el AudioContext y los dos reproductores con la cadena EQ → ganancia → compresor, y aplica el ecualizador. Los fundidos y el avance automático siguen en `app.js`.
+  - Vista compacta: `compact-view.js` (botón ▭ de la cabecera, se recuerda en el dispositivo). Reproductor fijo arriba (abajo en móvil), pestañas con las listas fijadas (📌) más la activa, «Más…» abre el selector de todas las listas y pistas en una línea. Las listas fijadas se guardan en `localStorage` (`edumix-pinned-playlists`), no se sincronizan.
 - Ejecutar en local
   - Sirve la carpeta con cualquier servidor estático (por ejemplo):
 
@@ -239,3 +240,4 @@ Distribuido bajo la Licencia MIT. Consulta `LICENSE` para más información.
 
 - `node --test tests/unit.test.mjs` — tests unitarios sin dependencias (duplicados, reanudación, temporizador de sueño, caché del service worker, uso seguro de `innerHTML`).
 - `python3 tests/smoke.py` — smoke test con Playwright (listas, pista local, reanudar, temporizador, arranque sin conexión).
+- `python3 tests/compact_smoke.py [carpeta]` — vista compacta: pestañas fijadas, ▶ en la lista que suena, reproductor fijo, móvil y vuelta a la vista completa (capturas opcionales).

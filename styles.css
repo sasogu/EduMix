@@ -2080,3 +2080,157 @@ button.is-loading {
 .bookmarks-list .bookmark-go { flex: 1; text-align: left; }
 .track-progress { font-size: 0.8rem; opacity: 0.8; }
 #toggleAudiobook.is-active { outline: 2px solid currentColor; }
+
+/* ===== Vista compacta (botón ▭ de la cabecera) ===== */
+.compact-tabs[hidden] { display: none; }
+
+body.is-compact .app-header { padding: 0.45rem clamp(0.75rem, 3vw, 1.5rem); }
+body.is-compact .app-header h1 { font-size: 1.15rem; }
+body.is-compact .app-header .subtitle { display: none; }
+
+body.is-compact main {
+  width: min(1200px, 96vw);
+  margin: 0.5rem auto 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+/* Solo reproductor y lista */
+body.is-compact main > section.card:not(#nowPlayingSection):not(#playlistSection),
+body.is-compact .module-toolbar,
+body.is-compact #nowPlayingSection > h2,
+body.is-compact #nowRating,
+body.is-compact #audiobookPanel,
+body.is-compact .advanced-controls-details,
+body.is-compact #waveformContainer,
+body.is-compact #toggleWaveform,
+body.is-compact #playlistSection .section-heading,
+body.is-compact footer { display: none !important; }
+
+/* 1. Barra del reproductor fija arriba, en una fila */
+body.is-compact #nowPlayingSection {
+  order: -1;
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0 0 0.8rem 0.8rem;
+  box-shadow: var(--shadow-lg);
+}
+body.is-compact #nowPlayingSection .now-playing-row {
+  flex: 1 1 14rem;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+body.is-compact #nowPlayingSection .now-playing-row > div { min-width: 0; }
+body.is-compact #coverArt { width: 44px; height: 44px; flex-shrink: 0; }
+body.is-compact #nowPlaying {
+  font-size: 0.95rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+body.is-compact .time-row { margin: 0; font-size: 0.8rem; }
+body.is-compact .playback-controls { margin: 0; gap: 0.35rem; flex-shrink: 0; }
+body.is-compact .playback-controls button { min-height: 40px; padding: 0.4rem 0.7rem; }
+body.is-compact #togglePlay { min-width: 6.5rem; }
+body.is-compact .progress-bar-container { flex: 1 1 10rem; margin: 0; }
+
+/* 2. Pestañas de listas fijadas */
+.compact-tabs {
+  display: flex;
+  gap: 0.4rem;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 0 0 0.6rem;
+  margin-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border);
+}
+.compact-tab {
+  flex-shrink: 0;
+  max-width: 14rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0.45rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--card-subtle);
+  color: var(--text);
+  font-size: 0.88rem;
+  min-height: 38px;
+}
+.compact-tab.is-active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.compact-tab.is-unpinned { border-style: dashed; }
+.compact-tab-playing { font-size: 0.7em; margin-right: 0.35rem; }
+.compact-tab-action { flex-shrink: 0; min-height: 38px; }
+
+/* 3. Pistas en filas de una línea */
+body.is-compact #playlistSection { padding: 0.75rem; }
+body.is-compact #playlist { gap: 0.3rem; }
+body.is-compact .track {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto;
+  padding: 0.35rem 0.6rem;
+  gap: 0.5rem;
+  border-radius: 0.55rem;
+}
+body.is-compact .track-handle,
+body.is-compact .track-thumb,
+body.is-compact .track-meta,
+body.is-compact .track-flags,
+body.is-compact .track-select,
+body.is-compact .track-actions [data-action="rename"],
+body.is-compact .track-actions [data-action="copy"],
+body.is-compact .track-actions [data-action="remove"],
+body.is-compact .track-actions [data-action="favorite"],
+body.is-compact .track-actions [data-action="queue-add"] { display: none !important; }
+body.is-compact .track-title {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  text-align: left;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+body.is-compact .track-title > :first-child {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+body.is-compact .track-rating { flex-shrink: 0; margin-left: auto; font-size: 0.8rem; }
+body.is-compact .track-actions { grid-column: auto; gap: 0.25rem; }
+body.is-compact .track-actions .icon-button { width: 2.25rem; height: 2.25rem; }
+body.is-compact .playback-controls [hidden] { display: none !important; }
+
+/* Móvil: el reproductor pasa abajo como mini-player */
+@media (max-width: 720px) {
+  body.is-compact #nowPlayingSection {
+    position: fixed;
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    flex-wrap: wrap;
+    gap: 0.4rem 0.6rem;
+    border-radius: 0.9rem 0.9rem 0 0;
+    padding: 0.5rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom));
+  }
+  body.is-compact .progress-bar-container { order: 3; flex-basis: 100%; }
+  body.is-compact .playback-controls button:not(#togglePlay):not(#prevTrack):not(#nextTrack) { display: none; }
+  body.is-compact #togglePlay { min-width: 0; }
+  body.is-compact main { padding-bottom: 9rem; }
+  body.is-compact .track-rating { display: none; }
+}

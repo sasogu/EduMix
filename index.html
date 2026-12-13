@@ -17,6 +17,7 @@
       <p class="subtitle">Organiza, reproduce y mezcla tus audios favoritos</p>
     </div>
     <div class="header-actions">
+      <button id="compactToggle" class="ghost icon-button" type="button" title="Vista compacta" aria-label="Vista compacta" aria-pressed="false">▭</button>
       <button id="themeToggle" class="ghost icon-button" title="Cambiar tema" aria-label="Cambiar tema" aria-pressed="false">🌞</button>
       <button id="installButton" hidden>Instalar app</button>
     </div>
@@ -138,6 +139,7 @@
       </details>
     </section>
     <section class="card" id="playlistSection">
+      <nav id="compactTabs" class="compact-tabs" role="tablist" aria-label="Listas fijadas" hidden></nav>
       <div class="section-heading">
         <h2>Lista de reproducción</h2>
         <div class="section-actions">
