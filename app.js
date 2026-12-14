@@ -2205,8 +2205,10 @@ if ('serviceWorker' in navigator) {
         }
         updateNoticeEl = null;
       };
+      // Había un worker controlando al cargar: solo entonces un worker nuevo es una actualización
+      const hadController = !!navigator.serviceWorker.controller;
       const showUpdateNotice = () => {
-        if (!navigator.serviceWorker.controller || !reg.waiting) return;
+        if (!hadController) return;
         if (updateNoticeDismissed) return;
         if (updateNoticeEl?.isConnected) return;
         const notice = document.createElement('div');
@@ -2224,9 +2226,21 @@ if ('serviceWorker' in navigator) {
         updateButton.textContent = 'Actualizar';
         updateButton.addEventListener('click', () => {
           removeUpdateNotice();
-          const reload = () => window.location.reload();
+          let reloading = false;
+          const reload = () => {
+            if (reloading) return;
+            reloading = true;
+            window.location.reload();
+          };
+          // El worker nuevo se activa solo al instalarse (skipWaiting), así que
+          // normalmente ya controla la página: basta con recargar. Si aún espera,
+          // se le pide que se active y se recarga al tomar el control.
+          const waiting = reg.waiting;
+          if (!waiting) { reload(); return; }
           navigator.serviceWorker.addEventListener('controllerchange', reload, { once: true });
-          try { reg.waiting?.postMessage({ type: 'SKIP_WAITING' }); } catch {}
+          try { waiting.postMessage({ type: 'SKIP_WAITING' }); } catch {}
+          // Red de seguridad: si el cambio de control no llega, recarga igualmente
+          window.setTimeout(reload, 3000);
         });
 
         const dismissButton = document.createElement('button');

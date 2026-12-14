@@ -241,3 +241,4 @@ Distribuido bajo la Licencia MIT. Consulta `LICENSE` para más información.
 - `node --test tests/unit.test.mjs` — tests unitarios sin dependencias (duplicados, reanudación, temporizador de sueño, caché del service worker, uso seguro de `innerHTML`).
 - `python3 tests/smoke.py` — smoke test con Playwright (listas, pista local, reanudar, temporizador, arranque sin conexión).
 - `python3 tests/compact_smoke.py [carpeta]` — vista compacta: pestañas fijadas, ▶ en la lista que suena, reproductor fijo, móvil y vuelta a la vista completa (capturas opcionales).
+- `python3 tests/update_smoke.py` — aviso de nueva versión: el botón «Actualizar» recarga a la versión nueva aunque el servidor use caché HTTP.

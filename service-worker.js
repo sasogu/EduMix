@@ -1,6 +1,6 @@
 try { importScripts('./version.js'); } catch {}
 
-const APP_VERSION = self.EDUMIX_VERSION || '1.14.0';
+const APP_VERSION = self.EDUMIX_VERSION || '1.14.1';
 const CACHE_NAME = `edumix-cache-v${APP_VERSION}`;
 // Mantén el shell mínimo y coherente: evita diferencias y claves ambiguas
 const APP_SHELL = [
@@ -70,7 +70,10 @@ async function updateCache(request, response) {
 
 async function networkFirstPage(request) {
   try {
-    const response = await fetch(request);
+    // no-cache: revalida con el servidor (ETag) para no servir un index.html viejo
+    const response = await fetch(request.url, { cache: 'no-cache', credentials: 'same-origin' });
+    // Una navegación no admite respuestas redirigidas: deja que el navegador siga la redirección
+    if (response.redirected) return Response.redirect(response.url, 302);
     if (shouldCacheResponse(response)) {
       const cache = await caches.open(CACHE_NAME);
       await cache.put('./index.html', response.clone());
@@ -102,7 +105,9 @@ self.addEventListener('install', event => {
   self.skipWaiting(); // Activa inmediatamente sin esperar a que se cierren pestañas
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(APP_SHELL))
+      // cache: 'reload' evita copiar a la caché nueva ficheros viejos de la caché HTTP
+      // (GitHub Pages sirve con max-age=600)
+      .then(cache => cache.addAll(APP_SHELL.map(url => new Request(url, { cache: 'reload' }))))
       .catch(() => {
         // Si algo falla al precachear, no bloquees la instalación por completo
         // (se podrá rellenar la caché bajo demanda en los fetch)
