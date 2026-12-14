@@ -1,6 +1,6 @@
 try { importScripts('./version.js'); } catch {}
 
-const APP_VERSION = self.EDUMIX_VERSION || '1.15.1';
+const APP_VERSION = self.EDUMIX_VERSION || '1.16.0';
 const CACHE_NAME = `edumix-cache-v${APP_VERSION}`;
 // Mantén el shell mínimo y coherente: evita diferencias y claves ambiguas
 const APP_SHELL = [
@@ -19,6 +19,7 @@ const APP_SHELL = [
   './modules/duplicate-ui.js',
   './modules/dropbox-sync.js',
   './modules/webdav-sync.js',
+  './modules/cloud-sync-core.js',
   './modules/cloud-ui.js',
   './modules/audio-engine.js',
   './modules/compact-view.js',

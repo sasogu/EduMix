@@ -1,4 +1,21 @@
 import { stableStringify } from './audiobook-progress.js';
+import {
+  PROVIDER_FIELDS,
+  coerceBoolean,
+  coerceNumber,
+  createSyncState,
+  buildSettingsPayload,
+  buildPlaylistPayload,
+  createUploadEstimator,
+  countPendingChanges,
+  mergeRemotePlaylists,
+  selectPlaylistsToDownload,
+  syncAudiobookDocument,
+  createSyncRunner,
+} from './cloud-sync-core.js';
+
+const FIELDS = PROVIDER_FIELDS.dropbox;
+const lowerPath = path => String(path || '').toLowerCase();
 
 export function createDropboxSync({
   state,
@@ -48,7 +65,6 @@ export function createDropboxSync({
 }) {
   // === Constantes ===
   const TOKEN_REFRESH_MARGIN = 90 * 1000;
-  const DROPBOX_AUTO_SYNC_MAX_BYTES = 150 * 1024 * 1024;
   const DROPBOX_READ_CONCURRENCY = 2;
 
   // === Configuración ===
@@ -69,19 +85,7 @@ export function createDropboxSync({
 
   // === Estado interno ===
   let auth = _loadAuth();
-  const syncState = {
-    isSyncing: false,
-    syncQueued: null,
-    lastSync: null,
-    error: null,
-    largeSyncNotice: null,
-    netStrikes: 0,
-    pausedUntil: 0,
-    progressTotal: 0,
-    progressDone: 0,
-    pendingBytesTotal: 0,
-    pendingBytesDone: 0,
-  };
+  const syncState = createSyncState();
   let playlistMeta = { rev: null, serverModified: null };
   let perListMeta = {};
   let settingsMeta = { rev: null, serverModified: null };
@@ -112,22 +116,7 @@ export function createDropboxSync({
     }
   }
 
-  // === Ayudantes de coerción ===
-  function coerceBoolean(value) {
-    if (typeof value === 'boolean') return value;
-    if (value === 'true' || value === 1) return true;
-    if (value === 'false' || value === 0) return false;
-    return null;
-  }
 
-  function coerceNumber(value) {
-    if (typeof value === 'number' && Number.isFinite(value)) return value;
-    if (typeof value === 'string') {
-      const n = Number(value);
-      if (Number.isFinite(n)) return n;
-    }
-    return null;
-  }
 
   // === Nombres de archivo ===
   function sanitizeDropboxFileName(name) {
@@ -358,46 +347,15 @@ export function createDropboxSync({
 
   // === Inspección de estado ===
   function getPendingChanges() {
-    const uploads = pendingUploads ? pendingUploads.size : 0;
-    const deletes = pendingDeletions ? pendingDeletions.size : 0;
-    const since = Number(syncState?.lastSync) || 0;
-    let listsChanged = 0;
-    try {
-      listsChanged = state.playlists.filter(pl => Number(pl.updatedAt || 0) > since).length;
-    } catch { listsChanged = 0; }
-    return { uploads, deletes, listsChanged };
+    return countPendingChanges({ pendingUploads, pendingDeletions, lastSync: syncState?.lastSync, playlists: state.playlists });
   }
 
   function hasFailedUploads() {
     return getAllTracks().some(t => !t.dropboxPath && t._sync === 'error');
   }
 
-  function estimateTrackUploadSize(track) {
-    if (!track) return null;
-    const file = pendingUploads.get(track.id);
-    const fileSize = typeof file?.size === 'number' ? file.size : null;
-    const candidates = [fileSize, track.dropboxSize, track.size];
-    for (const c of candidates) {
-      if (typeof c === 'number' && Number.isFinite(c) && c > 0) return c;
-    }
-    return null;
-  }
+  const { estimateTrackUploadSize, estimateUploadPlan } = createUploadEstimator({ pendingUploads, fields: FIELDS });
 
-  function estimateUploadPlan(tracks) {
-    const sizeByTrack = new Map();
-    let totalBytes = 0;
-    if (Array.isArray(tracks)) {
-      tracks.forEach(track => {
-        if (!track || !track.id || sizeByTrack.has(track.id)) return;
-        const size = estimateTrackUploadSize(track);
-        if (Number.isFinite(size) && size > 0) {
-          sizeByTrack.set(track.id, size);
-          totalBytes += size;
-        }
-      });
-    }
-    return { totalBytes, sizeByTrack };
-  }
 
   // === Eliminaciones pendientes ===
   function addPendingDeletion(path) {
@@ -894,7 +852,7 @@ export function createDropboxSync({
     const moveTried = new Set();
     for (const pl of state.playlists) {
       if (pl.isAuto) continue;
-      const payload = { version: 2, id: pl.id, name: pl.name, updatedAt: pl.updatedAt ?? Date.now(), tracks: pl.tracks.map(serializeTrack), isAudiobook: !!pl.isAudiobook };
+      const payload = buildPlaylistPayload(pl, serializeTrack);
       const desiredPath = getPlaylistPath(pl);
       const meta = perListMeta[pl.id] || { path: desiredPath, rev: null };
       const pathChanged = meta.path && meta.path !== desiredPath;
@@ -1009,20 +967,7 @@ export function createDropboxSync({
   }
 
   async function saveSettings(token) {
-    const payload = {
-      version: 1,
-      updatedAt: Date.now(),
-      activePlaylistId: state.activePlaylistId,
-      fadeDuration: state.fadeDuration,
-      autoLoop: state.autoLoop,
-      shuffle: state.shuffle,
-      preferLocalSource: state.preferLocalSource,
-      playbackRate: state.playbackRate,
-      normalizationEnabled: state.normalizationEnabled,
-      autoSync: !!state.autoSync,
-      eqBoost: ensureEqState(),
-      audiobook: getAudiobookData(),
-    };
+    const payload = buildSettingsPayload(state, { ensureEqState, getAudiobookData });
     const body = new Blob([JSON.stringify(payload)], { type: 'application/json' });
     const response = await fetch('https://content.dropboxapi.com/2/files/upload', {
       method: 'POST',
@@ -1276,20 +1221,20 @@ export function createDropboxSync({
       const jsonFiles = entries.filter(e => {
         if (e['.tag'] !== 'file' || typeof e?.path_lower !== 'string') return false;
         if (!e.name.toLowerCase().endsWith('.json') || e.name === '_settings.json' || e.name === '_audiobook.json') return false;
-        if (pendingDeletions.has(String(e.path_lower).toLowerCase())) return false;
+        if (pendingDeletions.has(lowerPath(e.path_lower))) return false;
         return true;
       });
-      const cachedByPath = new Map();
-      Object.entries(perListMeta).forEach(([id, m]) => {
-        if (m?.path) cachedByPath.set(String(m.path).toLowerCase(), { id, serverModified: m.serverModified, rev: m.rev });
+      const filePath = file => file.path_lower || lowerPath(file.path_display);
+      const toDownload = selectPlaylistsToDownload({
+        files: jsonFiles,
+        perListMeta,
+        normalizePath: lowerPath,
+        getPath: filePath,
+        isUnchanged: (file, meta) => Boolean(meta.serverModified) && meta.serverModified === file.server_modified,
+        playlists: state.playlists,
       });
       const downloadOne = async (file) => {
-        const path = file.path_lower || String(file.path_display || '').toLowerCase();
-        const cached = cachedByPath.get(path);
-        if (cached?.serverModified && cached.serverModified === file.server_modified) {
-          const localPl = state.playlists.find(p => p.id === cached.id);
-          if (localPl) return null;
-        }
+        const path = filePath(file);
         const resp = await fetch('https://content.dropboxapi.com/2/files/download', {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Dropbox-API-Arg': JSON.stringify({ path }) },
@@ -1303,135 +1248,33 @@ export function createDropboxSync({
         let meta = {};
         try { meta = JSON.parse(metaHeader || '{}'); } catch {}
         const doc = await resp.json().catch(() => null);
-        return (doc && doc.id) ? { path, meta, doc } : null;
+        if (!doc || !doc.id) return null;
+        return { doc, meta: { path, rev: meta?.rev || null, serverModified: meta?.server_modified || null } };
       };
-      // Limit concurrency to avoid 429 rate-limiting from Dropbox
+      // Concurrencia limitada para no provocar 429 de Dropbox
       const CONCURRENCY = 3;
       const downloaded = [];
-      for (let i = 0; i < jsonFiles.length; i += CONCURRENCY) {
-        const batch = jsonFiles.slice(i, i + CONCURRENCY);
+      for (let i = 0; i < toDownload.length; i += CONCURRENCY) {
+        const batch = toDownload.slice(i, i + CONCURRENCY);
         const results = await Promise.all(batch.map(downloadOne));
         downloaded.push(...results.filter(Boolean));
       }
 
-      const mapLocalTracks = new Map();
-      const mapLocalPlaylistMeta = new Map();
-      state.playlists.forEach(pl => {
-        if (pl.isAuto) return;
-        mapLocalPlaylistMeta.set(pl.id, { name: pl.name, updatedAt: pl.updatedAt });
-        pl.tracks.forEach(t => mapLocalTracks.set(t.id, { track: t, playlistId: pl.id }));
+      state.playlists = mergeRemotePlaylists({
+        state,
+        downloaded,
+        remotePaths: new Set(jsonFiles.map(f => lowerPath(f.path_lower)).filter(Boolean)),
+        normalizePath: lowerPath,
+        perListMeta,
+        fields: FIELDS,
+        deserializeTrack,
+        generateId,
+        loadDeletedPlaylistIds,
+        recordDeletedPlaylistId,
+        AUTO_PLAYLISTS,
+        getTrackArtist,
+        ensureTrackMetadata,
       });
-      const nextPlaylists = [];
-      const deletedPlaylistIds = loadDeletedPlaylistIds();
-      const remotePaths = new Set(jsonFiles.map(f => String(f.path_lower || '').toLowerCase()).filter(Boolean));
-      downloaded.forEach(({ path, meta, doc }) => {
-        const sourceId = doc.id || generateId('pl');
-        if (deletedPlaylistIds.has(sourceId)) return;
-        const autoConfig = doc.autoType ? AUTO_PLAYLISTS[doc.autoType] : null;
-        const id = autoConfig?.id || sourceId;
-        const playlist = {
-          id,
-          name: autoConfig?.name || doc.name || 'Lista',
-          updatedAt: doc.updatedAt ?? Date.now(),
-          tracks: [],
-          isAuto: Boolean(doc.isAuto || autoConfig),
-          autoType: doc.autoType || (autoConfig ? 'favorites' : null),
-          isAudiobook: Boolean(doc.isAudiobook || state.playlists.find(p => p.id === id)?.isAudiobook),
-        };
-        perListMeta[id] = { path, rev: meta?.rev || null, serverModified: meta?.server_modified || null };
-        const seenIds = new Set();
-        if (Array.isArray(doc.tracks)) {
-          doc.tracks.forEach(entry => {
-            if (!entry?.id) return;
-            const existing = mapLocalTracks.get(entry.id)?.track;
-            const track = existing ? existing : deserializeTrack(entry);
-            if (existing) mapLocalTracks.delete(entry.id);
-            seenIds.add(entry.id);
-            const remoteHasName2 = typeof entry.name === 'string' && entry.name.length > 0;
-            const localRenamed2 = !!track.userRenamed;
-            const remoteRenamed2 = !!entry.userRenamed;
-            const localTs2 = Number(track.updatedAt || 0);
-            const remoteTs2 = Number(entry.updatedAt || 0);
-            if (remoteHasName2) {
-              if (localRenamed2 && (!remoteRenamed2 || localTs2 >= remoteTs2)) {
-                // keep local
-              } else if (remoteRenamed2 && remoteTs2 > localTs2) {
-                track.name = entry.name; track.userRenamed = true;
-              } else if (!localRenamed2 && remoteTs2 >= localTs2) {
-                track.name = entry.name; track.userRenamed = !!entry.userRenamed;
-              }
-            }
-            track.fileName = entry.fileName ?? track.fileName ?? track.name;
-            const remoteArtist2 = typeof entry.artist === 'string' ? entry.artist.trim() : '';
-            if (remoteArtist2) track.artist = remoteArtist2;
-            const remoteAlbum2 = typeof entry.album === 'string' ? entry.album.trim() : '';
-            if (remoteAlbum2) track.album = remoteAlbum2;
-            const remoteFavorite2 = coerceBoolean(entry.isFavorite);
-            if (remoteFavorite2 !== null) {
-              const rTs2 = Number(entry.updatedAt || 0); const lTs2 = Number(track.updatedAt || 0);
-              if (rTs2 >= lTs2 || typeof track.isFavorite !== 'boolean') track.isFavorite = remoteFavorite2;
-            }
-            if (Number.isFinite(entry.duration)) track.duration = entry.duration;
-            const remoteNormGain2 = coerceNumber(entry.normalizationGain);
-            if (remoteNormGain2 !== null) track.normalizationGain = remoteNormGain2;
-            const remoteRating2 = coerceNumber(entry.rating);
-            if (remoteRating2 !== null) {
-              const rTs2 = Number(entry.updatedAt || 0); const lTs2 = Number(track.updatedAt || 0);
-              if (rTs2 >= lTs2 || !Number.isFinite(track.rating)) track.rating = remoteRating2;
-            }
-            if (entry.dropboxPath) {
-              track.dropboxPath = entry.dropboxPath;
-              track.dropboxRev = entry.dropboxRev ?? track.dropboxRev ?? null;
-              track.dropboxSize = entry.dropboxSize ?? track.dropboxSize ?? null;
-              track.dropboxUpdatedAt = entry.dropboxUpdatedAt ?? track.dropboxUpdatedAt ?? null;
-              track.isRemote = true;
-            }
-            track.url = null; track.urlExpiresAt = 0;
-            if (entry.waveform?.peaks?.length) { track.waveform = entry.waveform; track.waveformStatus = entry.waveformStatus ?? null; }
-            else if (typeof entry.waveformStatus === 'string') track.waveformStatus = entry.waveformStatus;
-            track.updatedAt = entry.updatedAt ?? track.updatedAt ?? null;
-            playlist.tracks.push(track);
-            if (!getTrackArtist(track) && track.isFavorite) ensureTrackMetadata(track).catch(() => {});
-          });
-        }
-        nextPlaylists.push(playlist);
-      });
-
-      // Playlists locales sin cambios remotos (no descargadas pero existentes en el listing)
-      const seenLocalIds = new Set(nextPlaylists.map(p => p.id));
-      state.playlists.forEach(pl => {
-        if (pl.isAuto || seenLocalIds.has(pl.id)) return;
-        const meta = perListMeta[pl.id];
-        if (meta?.path && remotePaths.has(String(meta.path).toLowerCase())) {
-          // No cambió: mantener local
-          nextPlaylists.push(pl);
-          return;
-        }
-        // Tenía ruta remota conocida pero ya no existe en Dropbox → borrada en otro dispositivo
-        if (meta?.path && !remotePaths.has(String(meta.path).toLowerCase())) {
-          recordDeletedPlaylistId(pl.id);
-          delete perListMeta[pl.id];
-          return;
-        }
-        // No existe en remoto y no hay meta: nueva local o borrada remotamente
-        // Conservar si tiene tracks (el usuario la creó localmente)
-        if (pl.tracks.length > 0 && !deletedPlaylistIds.has(pl.id)) {
-          nextPlaylists.push(pl);
-        }
-      });
-
-      // Tracks locales sin lista en remoto: reasignar a listas existentes
-      mapLocalTracks.forEach(({ track, playlistId }) => {
-        let targetPl = nextPlaylists.find(p => p.id === playlistId);
-        if (!targetPl) {
-          const localMeta = mapLocalPlaylistMeta.get(playlistId);
-          targetPl = { id: playlistId || generateId('pl'), name: localMeta?.name || 'Lista local', tracks: [], isAuto: false, autoType: null };
-          nextPlaylists.push(targetPl);
-        }
-        if (!targetPl.tracks.some(t => t.id === track.id)) targetPl.tracks.push(track);
-      });
-
-      state.playlists = nextPlaylists;
       ensureSharedTrackReferences();
       ensurePlaylistsInitialized();
       persistLocalPlaylist();
@@ -1609,39 +1452,34 @@ export function createDropboxSync({
 
   // === Progreso de audiolibros: fichero propio, siempre se lee, se fusiona y se vuelve a escribir ===
   async function syncAudiobook(token) {
-    try {
-      const path = '/Playlists/_audiobook.json';
-      const dl = await fetch('https://content.dropboxapi.com/2/files/download', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Dropbox-API-Arg': JSON.stringify({ path }) },
-      });
-      let remote = null;
-      if (dl.ok) {
-        remote = await dl.json().catch(() => null);
-        if (remote) mergeAudiobookData(remote);
-      } else if (dl.status !== 409) {
-        return false; // error de red/servidor: no sobrescribir a ciegas
-      }
-      const data = getAudiobookData();
-      if (!data || !Object.keys(data.books || {}).length) return true;
-      // Solo se sube si lo local aporta algo que el remoto no tiene
-      if (remote && stableStringify(remote) === stableStringify(data)) return true;
-      const body = new Blob([JSON.stringify(data)], { type: 'application/json' });
-      const up = await fetch('https://content.dropboxapi.com/2/files/upload', {
-        method: 'POST',
-        keepalive: body.size < 60000,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/octet-stream',
-          'Dropbox-API-Arg': JSON.stringify({ path, mode: 'overwrite', autorename: false, mute: true }),
-        },
-        body,
-      });
-      return up.ok;
-    } catch (error) {
-      console.warn('No se pudo sincronizar el progreso de audiolibros', error);
-      return false;
-    }
+    const path = '/Playlists/_audiobook.json';
+    return syncAudiobookDocument({
+      read: async () => {
+        const dl = await fetch('https://content.dropboxapi.com/2/files/download', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Dropbox-API-Arg': JSON.stringify({ path }) },
+        });
+        if (dl.ok) return { status: 'ok', data: await dl.json().catch(() => null) };
+        return { status: dl.status === 409 ? 'missing' : 'error' };
+      },
+      write: async json => {
+        const body = new Blob([json], { type: 'application/json' });
+        const up = await fetch('https://content.dropboxapi.com/2/files/upload', {
+          method: 'POST',
+          keepalive: body.size < 60000,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/octet-stream',
+            'Dropbox-API-Arg': JSON.stringify({ path, mode: 'overwrite', autorename: false, mute: true }),
+          },
+          body,
+        });
+        return up.ok;
+      },
+      getAudiobookData,
+      mergeAudiobookData,
+      stableStringify,
+    });
   }
 
   // Sincronización ligera: solo el progreso de audiolibros (no depende de la sincronización automática)
@@ -1698,61 +1536,24 @@ export function createDropboxSync({
   }
 
   // === Sincronización principal ===
-  function requestSync(options = {}) {
-    if (!isConnected()) return;
-    if (!state.autoSync) return;
-    performSync({ ...options, triggeredAutomatically: true }).catch(console.error);
-  }
 
-  async function performSync(options = {}) {
-    if (!isConnected()) return;
-    if (!navigator.onLine) { onError('Sin conexión. Conéctate a Internet.'); return; }
-    const nowTs = Date.now();
-    if (Number(syncState.pausedUntil || 0) > nowTs) {
-      const secs = Math.ceil((syncState.pausedUntil - nowTs) / 1000);
-      onError(`Red inestable. Reintenta en ${secs}s.`);
-      return;
-    }
-    const effective = {
-      loadRemote: Boolean(options.loadRemote),
-      onlyTrackIds: Array.isArray(options.onlyTrackIds) ? options.onlyTrackIds.slice() : null,
-      triggeredAutomatically: Boolean(options.triggeredAutomatically),
-    };
-    if (syncState.isSyncing) {
-      const queuedIds = new Set([...(syncState.syncQueued?.onlyTrackIds || []), ...(effective.onlyTrackIds || [])]);
-      syncState.syncQueued = {
-        loadRemote: effective.loadRemote || Boolean(syncState?.syncQueued?.loadRemote),
-        onlyTrackIds: Array.from(queuedIds),
-      };
-      return;
-    }
-    const scopeTracks = effective.onlyTrackIds ? getAllTracks() : (getActivePlaylist()?.tracks || state.tracks || []);
-    const baseCandidates = scopeTracks.filter(track => !track.dropboxPath);
-    const isManualSubset = !!effective.onlyTrackIds;
-    let candidates = isManualSubset ? baseCandidates.filter(t => effective.onlyTrackIds.includes(t.id)) : baseCandidates;
-    const { totalBytes: estimatedBytes, sizeByTrack } = estimateUploadPlan(candidates);
-    if (effective.triggeredAutomatically && estimatedBytes > DROPBOX_AUTO_SYNC_MAX_BYTES && candidates.length) {
-      syncState.largeSyncNotice = { reason: 'auto-limit', count: candidates.length, totalBytes: estimatedBytes };
-      syncState.pendingBytesTotal = estimatedBytes;
-      syncState.pendingBytesDone = 0;
-      syncState.progressTotal = candidates.length;
-      syncState.progressDone = 0;
-      onStatusChange();
-      return;
-    }
-    syncState.isSyncing = true;
-    syncState.error = null;
-    syncState.largeSyncNotice = null;
-    syncState.progressTotal = candidates.length;
-    syncState.progressDone = 0;
-    syncState.pendingBytesTotal = estimatedBytes;
-    syncState.pendingBytesDone = 0;
-    candidates.forEach(t => { t._sync = 'queued'; });
-    schedulePlaylistRender();
-    onStatusChange();
-    try {
+  const { performSync, requestSync } = createSyncRunner({
+    state,
+    syncState,
+    fields: FIELDS,
+    isConnected,
+    getAllTracks,
+    getActivePlaylist,
+    estimateUploadPlan,
+    schedulePlaylistRender,
+    onStatusChange,
+    onError,
+    isNetworkError,
+    errorMessage: 'No se pudo sincronizar con Dropbox.',
+    logLabel: 'Dropbox sync error',
+    async run({ effective, candidates, sizeByTrack }) {
       const token = await ensureToken();
-      if (!token) return;
+      if (!token) return false;
       const perListAvailable = await isPerListModeAvailable(token);
       if (effective.loadRemote) {
         if (perListAvailable) {
@@ -1774,31 +1575,9 @@ export function createDropboxSync({
       } else {
         await savePlaylist(token);
       }
-      syncState.lastSync = Date.now();
-      syncState.netStrikes = 0;
-    } catch (error) {
-      console.error('Dropbox sync error', error);
-      syncState.error = error;
-      onError('No se pudo sincronizar con Dropbox.');
-      if (isNetworkError(error)) {
-        syncState.netStrikes = (Number(syncState.netStrikes) || 0) + 1;
-        if (syncState.netStrikes >= 3) syncState.pausedUntil = Date.now() + 30000;
-      } else {
-        syncState.netStrikes = 0;
-      }
-    } finally {
-      syncState.isSyncing = false;
-      syncState.progressTotal = 0;
-      syncState.progressDone = 0;
-      syncState.pendingBytesTotal = 0;
-      syncState.pendingBytesDone = 0;
-      getAllTracks().forEach(t => { if (t._sync && t._sync !== 'error') delete t._sync; });
-      onStatusChange();
-      const queued = syncState.syncQueued;
-      syncState.syncQueued = null;
-      if (queued) performSync(queued).catch(console.error);
-    }
-  }
+      return true;
+    },
+  });
 
   // === Interfaz pública ===
   return {

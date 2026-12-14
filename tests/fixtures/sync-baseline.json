@@ -1,0 +1,412 @@
+{
+ "dropbox": {
+  "state": [
+   {
+    "id": "pl-rock",
+    "name": "Rock",
+    "isAuto": false,
+    "tracks": [
+     {
+      "id": "t1",
+      "name": "Uno remoto",
+      "userRenamed": true,
+      "rating": 2,
+      "isFavorite": false,
+      "updatedAt": 200,
+      "path": "/tracks/t1.mp3"
+     },
+     {
+      "id": "t2",
+      "name": "Dos",
+      "userRenamed": false,
+      "rating": 4,
+      "isFavorite": false,
+      "updatedAt": 250,
+      "path": "/tracks/t2.mp3"
+     },
+     {
+      "id": "t4",
+      "name": "Cuatro",
+      "userRenamed": false,
+      "rating": 5,
+      "isFavorite": false,
+      "updatedAt": 400,
+      "path": "/tracks/t4.mp3"
+     }
+    ]
+   },
+   {
+    "id": "pl-rem",
+    "name": "Remota",
+    "isAuto": false,
+    "tracks": [
+     {
+      "id": "t7",
+      "name": "Siete",
+      "userRenamed": false,
+      "rating": 0,
+      "isFavorite": false,
+      "updatedAt": 100,
+      "path": "/tracks/t7.mp3"
+     }
+    ]
+   },
+   {
+    "id": "pl-clas",
+    "name": "Clasica Nueva",
+    "isAuto": false,
+    "tracks": [
+     {
+      "id": "t5",
+      "name": "Cinco",
+      "userRenamed": false,
+      "rating": 0,
+      "isFavorite": false,
+      "updatedAt": 100,
+      "path": "/tracks/t5.mp3"
+     }
+    ]
+   },
+   {
+    "id": "pl-jazz",
+    "name": "Jazz",
+    "isAuto": false,
+    "tracks": [
+     {
+      "id": "t3",
+      "name": "Tres",
+      "userRenamed": false,
+      "rating": 0,
+      "isFavorite": false,
+      "updatedAt": 100,
+      "path": "/tracks/t3.mp3"
+     }
+    ]
+   },
+   {
+    "id": "pl-old",
+    "name": "Viejo",
+    "isAuto": false,
+    "tracks": [
+     {
+      "id": "t6",
+      "name": "Seis",
+      "userRenamed": false,
+      "rating": 0,
+      "isFavorite": false,
+      "updatedAt": 100,
+      "path": "/tracks/t6.mp3"
+     }
+    ]
+   }
+  ],
+  "remote": {
+   "/Playlists/_audiobook.json": {
+    "version": 1,
+    "books": {
+     "b1": {
+      "position": 20
+     }
+    }
+   },
+   "/Playlists/_settings.json": {
+    "fadeDuration": 2,
+    "autoLoop": false,
+    "hasAudiobook": true
+   },
+   "/Playlists/Borrada.json": {
+    "id": "pl-del",
+    "name": "Borrada",
+    "updatedAt": 4000,
+    "tracks": [
+     "t8:Ocho:0"
+    ]
+   },
+   "/Playlists/Clasica_Nueva.json": {
+    "id": "pl-clas",
+    "name": "Clasica Nueva",
+    "updatedAt": 2000,
+    "tracks": [
+     "t5:Cinco:0"
+    ]
+   },
+   "/Playlists/Jazz.json": {
+    "id": "pl-jazz",
+    "name": "Jazz",
+    "updatedAt": 3000,
+    "tracks": [
+     "t3:Tres:0"
+    ]
+   },
+   "/Playlists/Remota.json": {
+    "id": "pl-rem",
+    "name": "Remota",
+    "updatedAt": 4000,
+    "tracks": [
+     "t7:Siete:0"
+    ]
+   },
+   "/Playlists/Rock.json": {
+    "id": "pl-rock",
+    "name": "Rock",
+    "updatedAt": 5000,
+    "tracks": [
+     "t1:Uno remoto:2",
+     "t2:Dos:4",
+     "t4:Cuatro:5"
+    ]
+   },
+   "/Playlists/Viejo.json": {
+    "id": "pl-old",
+    "name": "Viejo",
+    "updatedAt": 1700000000000,
+    "tracks": [
+     "t6:Seis:0"
+    ]
+   }
+  },
+  "perListMeta": {
+   "pl-clas": "/Playlists/Clasica_Nueva.json",
+   "pl-jazz": "/Playlists/Jazz.json",
+   "pl-old": "/Playlists/Viejo.json",
+   "pl-rem": "/Playlists/Remota.json",
+   "pl-rock": "/Playlists/Rock.json"
+  },
+  "deletedPlaylistIds": [
+   "pl-del",
+   "pl-old"
+  ],
+  "pendingDeletions": [
+   "/playlists/clasica.json"
+  ],
+  "applied": [
+   {
+    "version": 1,
+    "fadeDuration": 5,
+    "autoLoop": true
+   }
+  ],
+  "audiobookMerged": [
+   {
+    "version": 1,
+    "books": {
+     "b1": {
+      "position": 10
+     }
+    }
+   }
+  ],
+  "errors": [],
+  "syncError": null,
+  "lastSync": 1700000000000
+ },
+ "webdav": {
+  "state": [
+   {
+    "id": "pl-rock",
+    "name": "Rock",
+    "isAuto": false,
+    "tracks": [
+     {
+      "id": "t1",
+      "name": "Uno remoto",
+      "userRenamed": true,
+      "rating": 2,
+      "isFavorite": false,
+      "updatedAt": 200,
+      "path": "https://dav.example.test/remote.php/dav/files/ana/EduMix/audio/t1_Uno remoto.mp3"
+     },
+     {
+      "id": "t2",
+      "name": "Dos",
+      "userRenamed": false,
+      "rating": 4,
+      "isFavorite": false,
+      "updatedAt": 250,
+      "path": "https://dav.example.test/remote.php/dav/files/ana/EduMix/audio/t2_Dos.mp3"
+     },
+     {
+      "id": "t4",
+      "name": "Cuatro",
+      "userRenamed": false,
+      "rating": 5,
+      "isFavorite": false,
+      "updatedAt": 400,
+      "path": "https://dav.example.test/remote.php/dav/files/ana/EduMix/audio/t4_Cuatro.mp3"
+     }
+    ]
+   },
+   {
+    "id": "pl-rem",
+    "name": "Remota",
+    "isAuto": false,
+    "tracks": [
+     {
+      "id": "t7",
+      "name": "Siete",
+      "userRenamed": false,
+      "rating": 0,
+      "isFavorite": false,
+      "updatedAt": 100,
+      "path": "https://dav.example.test/remote.php/dav/files/ana/EduMix/audio/t7_Siete.mp3"
+     }
+    ]
+   },
+   {
+    "id": "pl-clas",
+    "name": "Clasica Nueva",
+    "isAuto": false,
+    "tracks": [
+     {
+      "id": "t5",
+      "name": "Cinco",
+      "userRenamed": false,
+      "rating": 0,
+      "isFavorite": false,
+      "updatedAt": 100,
+      "path": "https://dav.example.test/remote.php/dav/files/ana/EduMix/audio/t5_Cinco.mp3"
+     }
+    ]
+   },
+   {
+    "id": "pl-jazz",
+    "name": "Jazz",
+    "isAuto": false,
+    "tracks": [
+     {
+      "id": "t3",
+      "name": "Tres",
+      "userRenamed": false,
+      "rating": 0,
+      "isFavorite": false,
+      "updatedAt": 100,
+      "path": "https://dav.example.test/remote.php/dav/files/ana/EduMix/audio/t3_Tres.mp3"
+     }
+    ]
+   },
+   {
+    "id": "pl-old",
+    "name": "Viejo",
+    "isAuto": false,
+    "tracks": [
+     {
+      "id": "t6",
+      "name": "Seis",
+      "userRenamed": false,
+      "rating": 0,
+      "isFavorite": false,
+      "updatedAt": 100,
+      "path": "https://dav.example.test/remote.php/dav/files/ana/EduMix/audio/t6_Seis.mp3"
+     }
+    ]
+   }
+  ],
+  "remote": {
+   "/Playlists/_audiobook.json": {
+    "version": 1,
+    "books": {
+     "b1": {
+      "position": 20
+     }
+    }
+   },
+   "/Playlists/_settings.json": {
+    "fadeDuration": 2,
+    "autoLoop": false,
+    "hasAudiobook": true
+   },
+   "/Playlists/pl-clas_Clasica_Nueva.json": {
+    "id": "pl-clas",
+    "name": "Clasica Nueva",
+    "updatedAt": 2000,
+    "tracks": [
+     "t5:Cinco:0"
+    ]
+   },
+   "/Playlists/pl-clas_Clasica.json": {
+    "id": "pl-clas",
+    "name": "Clasica",
+    "updatedAt": 2000,
+    "tracks": [
+     "t5:Cinco:0"
+    ]
+   },
+   "/Playlists/pl-del_Borrada.json": {
+    "id": "pl-del",
+    "name": "Borrada",
+    "updatedAt": 4000,
+    "tracks": [
+     "t8:Ocho:0"
+    ]
+   },
+   "/Playlists/pl-jazz_Jazz.json": {
+    "id": "pl-jazz",
+    "name": "Jazz",
+    "updatedAt": 3000,
+    "tracks": [
+     "t3:Tres:0"
+    ]
+   },
+   "/Playlists/pl-old_Viejo.json": {
+    "id": "pl-old",
+    "name": "Viejo",
+    "updatedAt": 1700000000000,
+    "tracks": [
+     "t6:Seis:0"
+    ]
+   },
+   "/Playlists/pl-rem_Remota.json": {
+    "id": "pl-rem",
+    "name": "Remota",
+    "updatedAt": 4000,
+    "tracks": [
+     "t7:Siete:0"
+    ]
+   },
+   "/Playlists/pl-rock_Rock.json": {
+    "id": "pl-rock",
+    "name": "Rock",
+    "updatedAt": 5000,
+    "tracks": [
+     "t1:Uno remoto:2",
+     "t2:Dos:4",
+     "t4:Cuatro:5"
+    ]
+   }
+  },
+  "perListMeta": {
+   "pl-clas": "/remote.php/dav/files/ana/EduMix/Playlists/pl-clas_Clasica_Nueva.json",
+   "pl-jazz": "/remote.php/dav/files/ana/EduMix/Playlists/pl-jazz_Jazz.json",
+   "pl-old": "/remote.php/dav/files/ana/EduMix/Playlists/pl-old_Viejo.json",
+   "pl-rem": "/remote.php/dav/files/ana/EduMix/Playlists/pl-rem_Remota.json",
+   "pl-rock": "/remote.php/dav/files/ana/EduMix/Playlists/pl-rock_Rock.json"
+  },
+  "deletedPlaylistIds": [
+   "pl-del",
+   "pl-old"
+  ],
+  "pendingDeletions": [
+   "/remote.php/dav/files/ana/EduMix/Playlists/pl-clas_Clasica.json"
+  ],
+  "applied": [
+   {
+    "version": 1,
+    "fadeDuration": 5,
+    "autoLoop": true
+   }
+  ],
+  "audiobookMerged": [
+   {
+    "version": 1,
+    "books": {
+     "b1": {
+      "position": 10
+     }
+    }
+   }
+  ],
+  "errors": [],
+  "syncError": null,
+  "lastSync": 1700000000000
+ }
+}
