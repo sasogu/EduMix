@@ -2210,6 +2210,19 @@ body.is-compact .track-title > :first-child {
   text-overflow: ellipsis;
 }
 body.is-compact .track-rating { flex-shrink: 0; margin-left: auto; font-size: 0.8rem; }
+.track-duration { display: none; }
+body.is-compact .track-duration {
+  display: inline-block;
+  flex-shrink: 0;
+  min-width: 3.2em;
+  margin-left: auto;
+  text-align: right;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+/* Si hay estrellas, ellas empujan a la derecha y la duración va justo después */
+body.is-compact .track-rating + .track-duration { margin-left: 0.4rem; }
 body.is-compact .track-actions { grid-column: auto; gap: 0.25rem; }
 body.is-compact .track-actions .icon-button { width: 2.25rem; height: 2.25rem; }
 body.is-compact .playback-controls [hidden] { display: none !important; }
@@ -2232,6 +2245,7 @@ body.is-compact .playback-controls [hidden] { display: none !important; }
   body.is-compact #togglePlay { min-width: 0; }
   body.is-compact main { padding-bottom: 9rem; }
   body.is-compact .track-rating { display: none; }
+  body.is-compact .track-rating + .track-duration { margin-left: auto; }
 }
 
 /* ===== Vista compacta: columna «A continuación» (cola, lo que sigue y búsqueda) ===== */

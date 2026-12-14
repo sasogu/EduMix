@@ -3444,7 +3444,12 @@ function renderPlaylist() {
       star.dataset.index = String(index);
       rating.append(star);
     }
-    title.append(name, meta, rating);
+    // Duración en columna propia: solo se ve en la vista compacta (en la completa va en `meta`)
+    const durationEl = document.createElement('span');
+    durationEl.className = 'track-duration';
+    durationEl.textContent = metaDuration;
+    if (!metaDuration) durationEl.setAttribute('aria-hidden', 'true');
+    title.append(name, meta, rating, durationEl);
 
     const actions = document.createElement('div');
     actions.className = 'track-actions';
