@@ -1038,3 +1038,67 @@ test('vista compacta: listas fijadas', () => {
   assert.deepEqual(pinnedPlaylists(playlists, ['b', 'zz', 'a']).map(pl => pl.id), ['a', 'b']);
   assert.deepEqual(pinnedPlaylists(null, ['a']), []);
 });
+
+// ---------- Próximas pistas (columna «A continuación») ----------
+
+// Simula getNextIndex n veces sobre una copia para comparar con peekUpcoming
+function realNext(build, n) {
+  const { state, order } = build();
+  const out = [];
+  for (let i = 0; i < n; i += 1) {
+    const next = order.getNextIndex();
+    if (next === -1) break;
+    out.push(next);
+    state.currentIndex = next;
+    order.markPlayed(next);
+  }
+  return out;
+}
+
+test('peekUpcoming: lista en orden, con cola, sin consumir nada', () => {
+  const build = () => {
+    const queue = createPlayQueue();
+    const state = { tracks: Array.from({ length: 8 }, (_, i) => ({ id: `t${i}` })), currentIndex: 1, shuffle: false, autoLoop: false };
+    const order = createPlaybackOrder({ state, queue });
+    queue.add('t5'); queue.add('gone');
+    return { state, order, queue };
+  };
+  const { order, queue } = build();
+  const up = order.peekUpcoming(4);
+  assert.deepEqual(up, [
+    { index: 5, fromQueue: true },
+    { index: 6, fromQueue: false },
+    { index: 7, fromQueue: false },
+  ], 'tras la cola, la lista sigue desde la pista encolada');
+  assert.equal(queue.size(), 2, 'no consume la cola');
+  assert.deepEqual(up.map(u => u.index), realNext(build, 4));
+  assert.deepEqual(order.peekUpcoming(0), []);
+});
+
+test('peekUpcoming: aleatorio coincide con lo que sonará', () => {
+  const build = () => {
+    const queue = createPlayQueue();
+    const { state, order } = (() => {
+      const st = { tracks: Array.from({ length: 6 }, (_, i) => ({ id: `t${i}` })), currentIndex: 2, shuffle: true, autoLoop: false };
+      let seed = 11;
+      const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+      return { state: st, order: createPlaybackOrder({ state: st, queue, random }) };
+    })();
+    order.setShuffle(true);
+    queue.add('t0');
+    return { state, order };
+  };
+  const { order } = build();
+  const first = order.peekUpcoming(5).map(u => u.index);
+  assert.deepEqual(order.peekUpcoming(5).map(u => u.index), first, 'estable entre llamadas');
+  assert.equal(new Set(first).size, first.length, 'sin repetidas');
+  assert.ok(!first.includes(2), 'no incluye la que suena');
+  assert.deepEqual(first, realNext(build, 5));
+});
+
+test('peekUpcoming: bucle repite la actual y lista vacía', () => {
+  const { state, order } = orderFixture(4, { currentIndex: 2, autoLoop: true });
+  assert.deepEqual(order.peekUpcoming(3), [{ index: 2, fromQueue: false }]);
+  state.tracks = [];
+  assert.deepEqual(order.peekUpcoming(3), []);
+});

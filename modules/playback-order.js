@@ -97,6 +97,43 @@ export function createPlaybackOrder({ state, queue = null, random = Math.random,
     return simulated[0] ?? -1;
   }
 
+  // Las próximas `count` pistas sin consumir nada: primero la cola manual y luego
+  // el orden normal (bucle, aleatorio o lista) tal como lo haría getNextIndex.
+  // Devuelve [{ index, fromQueue }].
+  function peekUpcoming(count = 5) {
+    const result = [];
+    const max = Math.max(0, Number(count) || 0);
+    if (!max || !state.tracks.length) return result;
+    let current = state.currentIndex;
+    const queuedIdx = [];
+    for (const id of queue ? queue.items() : []) {
+      const index = resolveId(id);
+      if (index < 0) continue;
+      queuedIdx.push(index);
+      result.push({ index, fromQueue: true });
+      current = index;
+      if (result.length >= max) return result;
+    }
+    if (loopOn() && current !== -1) {
+      result.push({ index: current, fromQueue: false });
+      return result;
+    }
+    if (!shuffleOn()) {
+      for (let i = current + 1; i < state.tracks.length && result.length < max; i += 1) {
+        result.push({ index: i, fromQueue: false });
+      }
+      return result;
+    }
+    ensureShuffleQueue();
+    const played = new Set([state.currentIndex, ...queuedIdx]);
+    for (const index of shuffleQueue) {
+      if (result.length >= max) break;
+      if (played.has(index)) continue;
+      result.push({ index, fromQueue: false });
+    }
+    return result;
+  }
+
   function getPrevIndex() {
     if (!shuffleOn()) {
       const prev = state.currentIndex - 1;
@@ -114,6 +151,7 @@ export function createPlaybackOrder({ state, queue = null, random = Math.random,
     getStartIndex,
     getNextIndex,
     peekNextIndex,
+    peekUpcoming,
     getPrevIndex,
     hasHistory: () => shuffleHistory.length > 0,
   };

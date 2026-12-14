@@ -29,10 +29,19 @@ export function createCompactView({
   getPlayingPlaylistId,
   setActivePlaylist,
   openPlaylistPicker,
+  getUpcoming = () => [],
+  getQueueSize = () => 0,
+  playIndex = () => {},
+  upNextCount = 5,
 }) {
   const $ = id => doc?.getElementById?.(id) || null;
   const toggleBtn = $('compactToggle');
   const tabsEl = $('compactTabs');
+  const upNextEl = $('upNext');
+  const upNextListEl = $('upNextList');
+  const upNextEmptyEl = $('upNextEmpty');
+  let sideOpen = false;
+  let lastUpNextSignature = '';
   let pinnedIds = loadPinnedIds(storage);
   let enabled = false;
   let lastSignature = '';
@@ -75,7 +84,7 @@ export function createCompactView({
     }
     const activeId = getActivePlaylistId();
     const playingId = getPlayingPlaylistId();
-    const signature = JSON.stringify([activeId, playingId, pinnedIds,
+    const signature = JSON.stringify([activeId, playingId, pinnedIds, sideOpen, getQueueSize(),
       playlists.map(pl => [pl.id, pl.name, !!pl.isAuto, !!pl.isAudiobook])]);
     if (signature === lastSignature) return;
     lastSignature = signature;
@@ -121,6 +130,15 @@ export function createCompactView({
     moreBtn.dataset.action = 'more';
     fragment.append(moreBtn);
 
+    // En pantallas estrechas, alterna entre la lista y la columna «A continuación»
+    const queueSize = getQueueSize();
+    const sideBtn = makeButton('compact-tab-action compact-side-toggle ghost',
+      sideOpen ? 'Lista' : `Cola${queueSize ? ` (${queueSize})` : ''}`,
+      { label: sideOpen ? 'Volver a la lista' : 'Ver cola y lo que sigue' });
+    sideBtn.dataset.action = 'side';
+    sideBtn.setAttribute('aria-pressed', String(sideOpen));
+    fragment.append(sideBtn);
+
     tabsEl.replaceChildren(fragment);
     // Lleva la pestaña activa a la vista moviendo solo la fila, no la página
     if (activeId !== lastActiveId) {
@@ -135,7 +153,9 @@ export function createCompactView({
   function setEnabled(value, { persist = true } = {}) {
     enabled = !!value;
     doc.body?.classList.toggle('is-compact', enabled);
+    doc.body?.classList.toggle('compact-side-open', enabled && sideOpen);
     if (tabsEl) tabsEl.hidden = !enabled;
+    if (upNextEl) upNextEl.hidden = !enabled;
     if (toggleBtn) {
       toggleBtn.setAttribute('aria-pressed', String(enabled));
       toggleBtn.title = enabled ? 'Vista completa' : 'Vista compacta';
@@ -146,11 +166,51 @@ export function createCompactView({
       try { storage?.setItem(COMPACT_KEY, enabled ? '1' : '0'); } catch {}
     }
     lastSignature = '';
+    lastUpNextSignature = '';
+    if (enabled) { render(); renderUpNext(); }
+  }
+
+  // Próximas pistas del orden normal (las de la cola ya se ven en su lista)
+  function renderUpNext() {
+    if (!upNextEl || !upNextListEl) return;
+    const items = (getUpcoming(upNextCount) || []).filter(item => !item.fromQueue);
+    const signature = JSON.stringify(items.map(item => [item.index, item.title, item.duration]));
+    if (signature === lastUpNextSignature) return;
+    lastUpNextSignature = signature;
+    const fragment = doc.createDocumentFragment();
+    items.forEach(item => {
+      const li = doc.createElement('li');
+      li.className = 'up-next-item';
+      const btn = makeButton('up-next-play', '', { title: `Reproducir: ${item.title}` });
+      btn.dataset.index = String(item.index);
+      const label = doc.createElement('span');
+      label.className = 'up-next-label';
+      label.textContent = item.title;
+      btn.append(label);
+      if (item.duration) {
+        const time = doc.createElement('span');
+        time.className = 'up-next-duration';
+        time.textContent = item.duration;
+        btn.append(time);
+      }
+      li.append(btn);
+      fragment.append(li);
+    });
+    upNextListEl.replaceChildren(fragment);
+    if (upNextEmptyEl) upNextEmptyEl.hidden = items.length > 0;
+  }
+
+  function setSideOpen(value) {
+    sideOpen = !!value;
+    doc.body?.classList.toggle('compact-side-open', enabled && sideOpen);
+    lastSignature = '';
     if (enabled) render();
   }
 
   function refresh() {
-    if (enabled) render();
+    if (!enabled) return;
+    render();
+    renderUpNext();
   }
 
   function init() {
@@ -160,7 +220,12 @@ export function createCompactView({
       if (!target) return;
       if (target.dataset.action === 'pin') togglePin(getActivePlaylistId());
       else if (target.dataset.action === 'more') openPlaylistPicker();
+      else if (target.dataset.action === 'side') setSideOpen(!sideOpen);
       else if (target.dataset.playlistId) setActivePlaylist(target.dataset.playlistId);
+    });
+    upNextListEl?.addEventListener('click', event => {
+      const btn = event.target.closest('button[data-index]');
+      if (btn) playIndex(Number(btn.dataset.index));
     });
     let stored = null;
     try { stored = storage?.getItem(COMPACT_KEY); } catch {}
@@ -172,6 +237,7 @@ export function createCompactView({
     refresh,
     setEnabled,
     isEnabled: () => enabled,
+    setSideOpen,
     togglePin,
     isPinned,
   };

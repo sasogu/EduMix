@@ -3151,6 +3151,7 @@ function renderQueue() {
   playQueue.prune(id => state.tracks.findIndex(t => t?.id === id));
   const ids = playQueue.items();
   queueListEl.textContent = '';
+  compactView?.refresh();
   if (queueCountEl) queueCountEl.textContent = ids.length ? String(ids.length) : '';
   if (queueEmptyEl) queueEmptyEl.hidden = ids.length > 0;
   if (queueClearBtn) queueClearBtn.disabled = ids.length === 0;
@@ -4362,6 +4363,21 @@ async function initialize() {
     getPlayingPlaylistId: () => (state.isPlaying || state.isLoadingTrack ? playingPlaylistId : null),
     setActivePlaylist: id => setActivePlaylist(id),
     openPlaylistPicker: () => openPlaylistSheet(),
+    getQueueSize: () => playQueue.size(),
+    getUpcoming: count => order.peekUpcoming(count).map(({ index, fromQueue }) => {
+      const track = state.tracks[index];
+      const seconds = Number(track?.duration);
+      return {
+        index,
+        fromQueue,
+        title: getTrackDisplayTitle(track) || 'Pista',
+        duration: Number.isFinite(seconds) && seconds > 0 ? formatDuration(seconds) : '',
+      };
+    }),
+    playIndex: index => {
+      if (!state.tracks[index]) return;
+      playTrack(index).catch(console.error);
+    },
   });
   compactView.init();
   updateFooterVersion().catch(console.error);

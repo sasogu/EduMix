@@ -2097,7 +2097,7 @@ body.is-compact main {
 }
 
 /* Solo reproductor y lista */
-body.is-compact main > section.card:not(#nowPlayingSection):not(#playlistSection),
+body.is-compact main > section.card:not(#nowPlayingSection):not(#playlistSection):not(#queueSection):not(#searchSection),
 body.is-compact .module-toolbar,
 body.is-compact #nowPlayingSection > h2,
 body.is-compact #nowRating,
@@ -2193,8 +2193,7 @@ body.is-compact .track-select,
 body.is-compact .track-actions [data-action="rename"],
 body.is-compact .track-actions [data-action="copy"],
 body.is-compact .track-actions [data-action="remove"],
-body.is-compact .track-actions [data-action="favorite"],
-body.is-compact .track-actions [data-action="queue-add"] { display: none !important; }
+body.is-compact .track-actions [data-action="favorite"] { display: none !important; }
 body.is-compact .track-title {
   display: flex;
   flex-direction: row;
@@ -2233,4 +2232,72 @@ body.is-compact .playback-controls [hidden] { display: none !important; }
   body.is-compact #togglePlay { min-width: 0; }
   body.is-compact main { padding-bottom: 9rem; }
   body.is-compact .track-rating { display: none; }
+}
+
+/* ===== Vista compacta: columna «A continuación» (cola, lo que sigue y búsqueda) ===== */
+.up-next[hidden] { display: none; }
+.up-next { margin-top: 0.75rem; }
+.up-next-title {
+  margin: 0 0 0.4rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.up-next-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.25rem; }
+.up-next-play {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  min-height: 38px;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--track-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+}
+.up-next-play:hover { border-color: var(--primary); }
+.up-next-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.up-next-duration { flex-shrink: 0; font-size: 0.8rem; color: var(--text-secondary); }
+
+body.is-compact #queueSection,
+body.is-compact #searchSection { padding: 0.75rem; }
+body.is-compact #queueSection .section-heading h2,
+body.is-compact #searchSection h2 { font-size: 1rem; margin: 0; }
+body.is-compact #queueSection .section-heading { margin-bottom: 0.4rem; }
+body.is-compact .queue-empty { font-size: 0.82rem; margin: 0.25rem 0; }
+body.is-compact #queueSection .queue-item { padding: 0.2rem 0; }
+
+/* Pantalla ancha: dos columnas, la de la derecha fija bajo el reproductor */
+@media (min-width: 900px) {
+  body.is-compact main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(17rem, 22rem);
+    grid-template-areas:
+      "player player"
+      "list queue"
+      "list search"
+      "list .";
+    grid-template-rows: auto auto auto 1fr;
+    align-items: start;
+  }
+  body.is-compact #nowPlayingSection { grid-area: player; }
+  body.is-compact #playlistSection { grid-area: list; }
+  body.is-compact #queueSection { grid-area: queue; }
+  body.is-compact #searchSection { grid-area: search; }
+  body.is-compact .compact-side-toggle { display: none; }
+}
+
+/* Pantalla estrecha: el botón «Cola» alterna entre la lista y la columna */
+@media (max-width: 899px) {
+  body.is-compact:not(.compact-side-open) #queueSection,
+  body.is-compact:not(.compact-side-open) #searchSection { display: none !important; }
+  body.is-compact.compact-side-open #playlist,
+  body.is-compact.compact-side-open #playlistPager { display: none !important; }
 }
