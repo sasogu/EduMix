@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { runDropboxScenario, runWebdavScenario } from './sync-harness.mjs';
 import { createDropboxSync } from '../modules/dropbox-sync.js';
 import { createWebdavSync } from '../modules/webdav-sync.js';
-import { createSyncRunner, createSyncState, PROVIDER_FIELDS, createUploadEstimator } from '../modules/cloud-sync-core.js';
+import { createSyncRunner, createSyncState, PROVIDER_FIELDS, createUploadEstimator, mergeRemotePlaylists, applyRemoteTrackEntry } from '../modules/cloud-sync-core.js';
 
 const BASELINE = new URL('./fixtures/sync-baseline.json', import.meta.url);
 
@@ -119,4 +119,94 @@ test('runner: tres fallos de red seguidos pausan 30 s; run() false no marca last
   await ok.runner.performSync();
   assert.equal(ok.syncState.lastSync, null, 'sin token no cuenta como sincronizado');
   assert.equal(ok.syncState.isSyncing, false);
+});
+
+// ---------- Correcciones de comportamientos heredados ----------
+
+function mergeFixture({ local, downloaded = [], remotePaths = [], perListMeta = {} }) {
+  const deleted = new Set();
+  const dropped = [];
+  const next = mergeRemotePlaylists({
+    state: { playlists: local },
+    downloaded,
+    remotePaths: new Set(remotePaths),
+    perListMeta,
+    fields: PROVIDER_FIELDS.webdav,
+    deserializeTrack: e => ({ ...e }),
+    generateId: p => `${p}-x`,
+    loadDeletedPlaylistIds: () => new Set(deleted),
+    recordDeletedPlaylistId: id => deleted.add(id),
+    AUTO_PLAYLISTS: {},
+    getTrackArtist: () => 'a',
+    ensureTrackMetadata: async () => {},
+    onTracksDropped: tracks => dropped.push(...tracks.map(t => t.id)),
+  });
+  return { next, deleted, dropped };
+}
+
+test('fusión: una lista borrada en otro dispositivo no se vuelve a crear', () => {
+  const shared = { id: 's', name: 'Compartida', webdavPath: 'https://x/s.mp3' };
+  const local = [
+    { id: 'old', name: 'Vieja', tracks: [{ id: 'v1', name: 'En la nube', webdavPath: 'https://x/v1.mp3' }, shared] },
+    { id: 'keep', name: 'Sigue', tracks: [shared] },
+  ];
+  const { next, deleted } = mergeFixture({
+    local,
+    remotePaths: ['keep.json'],
+    perListMeta: { old: { path: 'old.json' }, keep: { path: 'keep.json' } },
+  });
+  assert.deepEqual([...deleted], ['old']);
+  assert.deepEqual(next.map(pl => pl.id), ['keep'], 'no reaparece «Vieja»');
+  assert.deepEqual(next[0].tracks.map(t => t.id), ['s'], 'la pista compartida sigue en la otra lista');
+});
+
+test('fusión: al borrarse la lista en otro dispositivo, se libera la copia local de sus pistas huérfanas', () => {
+  const shared = { id: 's', webdavPath: 'https://x/s.mp3' };
+  const local = [
+    { id: 'old', name: 'Vieja', tracks: [{ id: 'v1', webdavPath: 'https://x/v1.mp3' }, shared] },
+    { id: 'keep', name: 'Sigue', tracks: [shared] },
+  ];
+  const { dropped } = mergeFixture({ local, remotePaths: ['keep.json'], perListMeta: { old: { path: 'old.json' }, keep: { path: 'keep.json' } } });
+  assert.deepEqual(dropped, ['v1'], 'solo la huérfana; la compartida no');
+});
+
+test('fusión: las pistas que solo existen en este dispositivo no se pierden aunque borren su lista', () => {
+  const local = [{ id: 'old', name: 'Vieja', tracks: [{ id: 'up', webdavPath: 'https://x/up.mp3' }, { id: 'solo', name: 'Sin subir' }] }];
+  const { next, deleted, dropped } = mergeFixture({ local, perListMeta: { old: { path: 'old.json' } } });
+  assert.deepEqual([...deleted], ['old']);
+  assert.deepEqual(next.map(pl => [pl.id, pl.tracks.map(t => t.id)]), [['old', ['solo']]], 'se recrea solo con la pista sin subir');
+  assert.deepEqual(dropped, ['up']);
+});
+
+test('fusión: una lista nueva en local con pistas se conserva', () => {
+  const local = [{ id: 'new', name: 'Nueva', tracks: [{ id: 'n1' }] }];
+  const { next, deleted } = mergeFixture({ local });
+  assert.deepEqual(next.map(pl => pl.id), ['new']);
+  assert.equal(deleted.size, 0);
+});
+
+test('fusión: updatedAt de la pista se queda con el más reciente', () => {
+  const t = { id: 't', name: 'A', updatedAt: 300, rating: 4 };
+  applyRemoteTrackEntry(t, { id: 't', name: 'A', updatedAt: 250, rating: 1 }, PROVIDER_FIELDS.webdav);
+  assert.equal(t.rating, 4, 'gana la valoración local, más reciente');
+  assert.equal(t.updatedAt, 300, 'no retrocede a la fecha remota');
+  applyRemoteTrackEntry(t, { id: 't', name: 'A', updatedAt: 900, rating: 2 }, PROVIDER_FIELDS.webdav);
+  assert.equal(t.rating, 2);
+  assert.equal(t.updatedAt, 900);
+  const n = { id: 'n', name: 'B', updatedAt: null };
+  applyRemoteTrackEntry(n, { id: 'n', name: 'B', updatedAt: 50 }, PROVIDER_FIELDS.webdav);
+  assert.equal(n.updatedAt, 50);
+  const m = { id: 'm', name: 'C', updatedAt: 70 };
+  applyRemoteTrackEntry(m, { id: 'm', name: 'C' }, PROVIDER_FIELDS.webdav);
+  assert.equal(m.updatedAt, 70);
+});
+
+test('escenario: la lista borrada no se recrea ni se vuelve a subir y el fichero renombrado se borra en la misma sincronización', async () => {
+  for (const [name, run, create] of [['dropbox', runDropboxScenario, createDropboxSync], ['webdav', runWebdavScenario, createWebdavSync]]) {
+    const r = await run(create);
+    assert.ok(!r.state.some(pl => pl.id === 'pl-old'), `${name}: «Viejo» no reaparece`);
+    assert.ok(!Object.keys(r.remote).some(p => /viejo/i.test(p)), `${name}: no se vuelve a subir`);
+    assert.deepEqual(r.pendingDeletions, [], `${name}: sin borrados pendientes`);
+    assert.ok(!Object.keys(r.remote).some(p => /clasica(\.json|_Clasica\.json)$/i.test(p) && !/nueva/i.test(p)), `${name}: el fichero con el nombre antiguo ya no está: ${Object.keys(r.remote)}`);
+  }
 });

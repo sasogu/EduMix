@@ -806,6 +806,17 @@ function mergePlaylistDocuments(localDoc, remoteDoc) {
   return result;
 }
 
+// Pistas de una lista borrada en otro dispositivo: se libera la copia local
+// (el fichero en la nube no se toca). La que suena ahora se deja en paz.
+function releaseDroppedTracks(tracks) {
+  const playing = state.isPlaying ? players[activePlayerIndex]?.trackId : null;
+  (tracks || []).forEach(track => {
+    if (!track?.id || track.id === playing) return;
+    cleanupTrackResources(track);
+  });
+  scheduleStorageStatsUpdate();
+}
+
 function getActiveSync() {
   if (webdavSync.isConnected()) return webdavSync;
   if (dropboxSync.isConnected()) return dropboxSync;
@@ -921,6 +932,7 @@ const dropboxSync = createDropboxSync({
   onError: (msg) => showDropboxError(msg),
   applyFetchedSettings,
   getAudiobookData: () => audiobookUi.exportData(),
+  onTracksDropped: tracks => releaseDroppedTracks(tracks),
   mergeAudiobookData: remote => audiobookUi.mergeRemote(remote),
   updateSpeedUI,
   ensureEqState,
@@ -967,6 +979,7 @@ const webdavSync = createWebdavSync({
   onError: (msg) => cloudUi.showWebdavError(msg),
   applyFetchedSettings,
   getAudiobookData: () => audiobookUi.exportData(),
+  onTracksDropped: tracks => releaseDroppedTracks(tracks),
   mergeAudiobookData: remote => audiobookUi.mergeRemote(remote),
   ensureEqState,
 });

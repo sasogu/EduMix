@@ -86,6 +86,7 @@ function createFakeDropbox(files) {
   // files: Map path_lower -> { path_display, content, rev, server_modified }
   let revCounter = 100;
   const log = [];
+  const jobs = new Map();
   const meta = (key, f) => ({ '.tag': 'file', name: f.path_display.split('/').pop(), path_lower: key, path_display: f.path_display, rev: f.rev, server_modified: f.server_modified, size: f.content.length });
   async function fetchImpl(url, init = {}) {
     const endpoint = String(url).replace(/^https:\/\/(api|content)\.dropboxapi\.com\/2\//, '');
@@ -140,6 +141,14 @@ function createFakeDropbox(files) {
           files.delete(key);
           return { '.tag': 'success', metadata: { path_lower: key } };
         });
+        // Como la API real: devuelve un trabajo asíncrono que se consulta con /check
+        const jobId = `job${(revCounter += 1)}`;
+        jobs.set(jobId, entries);
+        return makeResponse(200, { '.tag': 'async_job_id', async_job_id: jobId });
+      }
+      case 'files/delete_batch/check': {
+        const entries = jobs.get(json.async_job_id);
+        if (!entries) return makeResponse(409, { error_summary: 'invalid_async_job_id/' });
         return makeResponse(200, { '.tag': 'complete', entries });
       }
       case 'files/delete_v2': {

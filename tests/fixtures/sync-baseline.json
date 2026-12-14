@@ -21,7 +21,7 @@
       "userRenamed": false,
       "rating": 4,
       "isFavorite": false,
-      "updatedAt": 250,
+      "updatedAt": 300,
       "path": "/tracks/t2.mp3"
      },
      {
@@ -82,22 +82,6 @@
       "path": "/tracks/t3.mp3"
      }
     ]
-   },
-   {
-    "id": "pl-old",
-    "name": "Viejo",
-    "isAuto": false,
-    "tracks": [
-     {
-      "id": "t6",
-      "name": "Seis",
-      "userRenamed": false,
-      "rating": 0,
-      "isFavorite": false,
-      "updatedAt": 100,
-      "path": "/tracks/t6.mp3"
-     }
-    ]
    }
   ],
   "remote": {
@@ -155,20 +139,11 @@
      "t2:Dos:4",
      "t4:Cuatro:5"
     ]
-   },
-   "/Playlists/Viejo.json": {
-    "id": "pl-old",
-    "name": "Viejo",
-    "updatedAt": 1700000000000,
-    "tracks": [
-     "t6:Seis:0"
-    ]
    }
   },
   "perListMeta": {
    "pl-clas": "/Playlists/Clasica_Nueva.json",
    "pl-jazz": "/Playlists/Jazz.json",
-   "pl-old": "/Playlists/Viejo.json",
    "pl-rem": "/Playlists/Remota.json",
    "pl-rock": "/Playlists/Rock.json"
   },
@@ -176,9 +151,7 @@
    "pl-del",
    "pl-old"
   ],
-  "pendingDeletions": [
-   "/playlists/clasica.json"
-  ],
+  "pendingDeletions": [],
   "applied": [
    {
     "version": 1,
@@ -222,7 +195,7 @@
       "userRenamed": false,
       "rating": 4,
       "isFavorite": false,
-      "updatedAt": 250,
+      "updatedAt": 300,
       "path": "https://dav.example.test/remote.php/dav/files/ana/EduMix/audio/t2_Dos.mp3"
      },
      {
@@ -283,22 +256,6 @@
       "path": "https://dav.example.test/remote.php/dav/files/ana/EduMix/audio/t3_Tres.mp3"
      }
     ]
-   },
-   {
-    "id": "pl-old",
-    "name": "Viejo",
-    "isAuto": false,
-    "tracks": [
-     {
-      "id": "t6",
-      "name": "Seis",
-      "userRenamed": false,
-      "rating": 0,
-      "isFavorite": false,
-      "updatedAt": 100,
-      "path": "https://dav.example.test/remote.php/dav/files/ana/EduMix/audio/t6_Seis.mp3"
-     }
-    ]
    }
   ],
   "remote": {
@@ -323,14 +280,6 @@
      "t5:Cinco:0"
     ]
    },
-   "/Playlists/pl-clas_Clasica.json": {
-    "id": "pl-clas",
-    "name": "Clasica",
-    "updatedAt": 2000,
-    "tracks": [
-     "t5:Cinco:0"
-    ]
-   },
    "/Playlists/pl-del_Borrada.json": {
     "id": "pl-del",
     "name": "Borrada",
@@ -345,14 +294,6 @@
     "updatedAt": 3000,
     "tracks": [
      "t3:Tres:0"
-    ]
-   },
-   "/Playlists/pl-old_Viejo.json": {
-    "id": "pl-old",
-    "name": "Viejo",
-    "updatedAt": 1700000000000,
-    "tracks": [
-     "t6:Seis:0"
     ]
    },
    "/Playlists/pl-rem_Remota.json": {
@@ -377,7 +318,6 @@
   "perListMeta": {
    "pl-clas": "/remote.php/dav/files/ana/EduMix/Playlists/pl-clas_Clasica_Nueva.json",
    "pl-jazz": "/remote.php/dav/files/ana/EduMix/Playlists/pl-jazz_Jazz.json",
-   "pl-old": "/remote.php/dav/files/ana/EduMix/Playlists/pl-old_Viejo.json",
    "pl-rem": "/remote.php/dav/files/ana/EduMix/Playlists/pl-rem_Remota.json",
    "pl-rock": "/remote.php/dav/files/ana/EduMix/Playlists/pl-rock_Rock.json"
   },
@@ -385,9 +325,7 @@
    "pl-del",
    "pl-old"
   ],
-  "pendingDeletions": [
-   "/remote.php/dav/files/ana/EduMix/Playlists/pl-clas_Clasica.json"
-  ],
+  "pendingDeletions": [],
   "applied": [
    {
     "version": 1,

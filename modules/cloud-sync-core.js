@@ -178,7 +178,14 @@ export function applyRemoteTrackEntry(track, entry, fields) {
   } else if (typeof entry.waveformStatus === 'string') {
     track.waveformStatus = entry.waveformStatus;
   }
-  track.updatedAt = entry.updatedAt ?? track.updatedAt ?? null;
+  // La fecha de la pista no retrocede: si la local es más reciente, se conserva
+  const localUpdated = Number(track.updatedAt);
+  const remoteUpdated = Number(entry.updatedAt);
+  if (entry.updatedAt != null && track.updatedAt != null && Number.isFinite(localUpdated) && Number.isFinite(remoteUpdated)) {
+    track.updatedAt = Math.max(localUpdated, remoteUpdated);
+  } else {
+    track.updatedAt = entry.updatedAt ?? track.updatedAt ?? null;
+  }
 }
 
 // Fusiona las listas descargadas con las locales y devuelve la nueva lista de listas.
@@ -200,6 +207,7 @@ export function mergeRemotePlaylists({
   AUTO_PLAYLISTS,
   getTrackArtist,
   ensureTrackMetadata,
+  onTracksDropped = () => {},
 }) {
   const mapLocalTracks = new Map();
   const mapLocalPlaylistMeta = new Map();
@@ -244,6 +252,7 @@ export function mergeRemotePlaylists({
 
   // Listas locales que no se descargaron (sin cambios remotos, nuevas o borradas en otro dispositivo)
   const seenLocalIds = new Set(nextPlaylists.map(p => p.id));
+  const removedRemotely = new Set();
   state.playlists.forEach(pl => {
     if (pl.isAuto || seenLocalIds.has(pl.id)) return;
     const meta = perListMeta[pl.id];
@@ -257,6 +266,7 @@ export function mergeRemotePlaylists({
     if (knownPath) {
       recordDeletedPlaylistId(pl.id);
       delete perListMeta[pl.id];
+      removedRemotely.add(pl.id);
       return;
     }
     // Sin rastro en remoto: nueva en local; se conserva si tiene pistas
@@ -265,8 +275,15 @@ export function mergeRemotePlaylists({
     }
   });
 
-  // Pistas locales que no están en ninguna lista remota: vuelven a su lista
+  // Pistas locales que no están en ninguna lista remota: vuelven a su lista.
+  // Si esa lista se borró en otro dispositivo no se recrea, salvo para no perder
+  // pistas que solo existen en este dispositivo (aún sin subir).
+  const dropped = [];
   mapLocalTracks.forEach(({ track, playlistId }) => {
+    if (removedRemotely.has(playlistId) && track[fields.path]) {
+      dropped.push(track);
+      return;
+    }
     let targetPl = nextPlaylists.find(p => p.id === playlistId);
     if (!targetPl) {
       const localMeta = mapLocalPlaylistMeta.get(playlistId);
@@ -275,6 +292,13 @@ export function mergeRemotePlaylists({
     }
     if (!targetPl.tracks.some(t => t.id === track.id)) targetPl.tracks.push(track);
   });
+
+  // Las descartadas que ya no están en ninguna lista: la app libera su copia local
+  if (dropped.length) {
+    const stillUsed = new Set(nextPlaylists.flatMap(pl => pl.tracks.map(t => t.id)));
+    const orphans = dropped.filter(t => !stillUsed.has(t.id));
+    if (orphans.length) onTracksDropped(orphans);
+  }
 
   return nextPlaylists;
 }

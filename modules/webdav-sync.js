@@ -45,6 +45,7 @@ export function createWebdavSync({
   onStatusChange,
   onError,
   applyFetchedSettings,
+  onTracksDropped = () => {},
   getAudiobookData = () => null,
   mergeAudiobookData = () => false,
   ensureEqState,
@@ -634,6 +635,7 @@ export function createWebdavSync({
       AUTO_PLAYLISTS,
       getTrackArtist,
       ensureTrackMetadata,
+      onTracksDropped,
     });
     ensureSharedTrackReferences();
     ensurePlaylistsInitialized();
@@ -686,6 +688,9 @@ export function createWebdavSync({
   // === Eliminaciones pendientes ===
   async function processPendingDeletions() {
     if (!pendingDeletions.size) return;
+    // Nunca borrar el fichero actual de una lista (p. ej. si se volvió al nombre anterior)
+    const activePaths = new Set((state.playlists || []).filter(pl => !pl.isAuto).map(pl => getPlaylistPath(pl)));
+    Array.from(pendingDeletions).forEach(path => { if (activePaths.has(path)) pendingDeletions.delete(path); });
     const toDelete = Array.from(pendingDeletions);
     for (const path of toDelete) {
       try {
@@ -737,6 +742,8 @@ export function createWebdavSync({
       await uploadPendingTracks(toUpload, { sizeByTrack });
       await processPendingDeletions();
       await savePlaylistsPerList();
+      // Al renombrar una lista, el fichero con el nombre antiguo se borra ya en esta sincronización
+      if (pendingDeletions.size) await processPendingDeletions();
       await saveSettings().catch(() => {});
       await syncAudiobook();
     },

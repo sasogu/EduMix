@@ -49,6 +49,7 @@ export function createDropboxSync({
   onStatusChange,
   onError,
   applyFetchedSettings,
+  onTracksDropped = () => {},
   getAudiobookData = () => null,
   mergeAudiobookData = () => false,
   updateSpeedUI,
@@ -1274,6 +1275,7 @@ export function createDropboxSync({
         AUTO_PLAYLISTS,
         getTrackArtist,
         ensureTrackMetadata,
+        onTracksDropped,
       });
       ensureSharedTrackReferences();
       ensurePlaylistsInitialized();
@@ -1344,11 +1346,20 @@ export function createDropboxSync({
           }
           const resJson = await response.json();
           let asyncJobId = resJson?.async_job_id || null;
+          // Cada respuesta corresponde por posición a la ruta pedida; «not_found» no trae la ruta
+          const settleEntries = entries => entries.forEach((e, i) => {
+            const requested = String(slice[i]?.path || '').toLowerCase();
+            if (e['.tag'] === 'success') {
+              pendingDeletions.delete(e?.metadata?.path_lower || requested);
+            } else if (e['.tag'] === 'failure' && e?.failure?.['.tag'] === 'path_lookup' && e?.failure?.path_lookup?.['.tag'] === 'not_found') {
+              // Ya no existe (borrado o movido): no hay nada que borrar
+              if (requested) pendingDeletions.delete(requested);
+            } else if (e['.tag'] === 'failure') {
+              console.warn('[DELETE_BATCH] fallo entrada', requested, e);
+            }
+          });
           if (!asyncJobId && Array.isArray(resJson?.entries)) {
-            resJson.entries.forEach(e => {
-              if (e['.tag'] === 'success' && e?.metadata?.path_lower) pendingDeletions.delete(e.metadata.path_lower);
-              else if (e['.tag'] === 'failure') console.warn('[DELETE_BATCH] fallo entrada', e);
-            });
+            settleEntries(resJson.entries);
             break;
           }
           while (asyncJobId) {
@@ -1372,13 +1383,7 @@ export function createDropboxSync({
             const status = await check.json();
             if (status['.tag'] === 'in_progress') continue;
             if (status['.tag'] === 'complete' && Array.isArray(status.entries)) {
-              status.entries.forEach(e => {
-                if (e['.tag'] === 'success' && e?.metadata?.path_lower) pendingDeletions.delete(e.metadata.path_lower);
-                else if (e['.tag'] === 'failure' && e?.failure?.['.tag'] === 'path_lookup') {
-                  const p = e?.failure?.path_lookup?.['.tag'] === 'not_found' ? e?.failure?.path_lookup?.path : null;
-                  if (p) pendingDeletions.delete(p);
-                }
-              });
+              settleEntries(status.entries);
             }
             asyncJobId = null;
           }
@@ -1570,6 +1575,8 @@ export function createDropboxSync({
       }
       if (perListAvailable) {
         await savePlaylistsPerList(token);
+        // Al renombrar una lista, el fichero con el nombre antiguo se borra ya en esta sincronización
+        if (pendingDeletions.size) await processPendingDeletions(token);
         await saveSettings(token).catch(() => {});
         await syncAudiobook(token);
       } else {
