@@ -319,6 +319,210 @@ export function selectPlaylistsToDownload({ files, perListMeta, normalizePath = 
   });
 }
 
+// ---------- Pistas: subida y descarga ----------
+
+// Espera exponencial con un poco de azar entre reintentos
+export function retryDelay(attempt, capMs = 16000, jitterMs = 300) {
+  return Math.min(capMs, 1000 * Math.pow(2, attempt)) + Math.random() * jitterMs;
+}
+
+// Agrupa las peticiones simultáneas de una misma clave (p. ej., la descarga de una pista)
+export function createInFlight() {
+  const running = new Map();
+  return {
+    has: key => running.has(key),
+    get: key => running.get(key),
+    async run(key, task) {
+      if (running.has(key)) return running.get(key);
+      const promise = task();
+      running.set(key, promise);
+      try { return await promise; } finally { running.delete(key); }
+    },
+  };
+}
+
+const asFile = (blob, name, type, lastModified) => (typeof File === 'function'
+  ? new File([blob], name, { type, lastModified })
+  : blob);
+
+// Busca la copia local de una pista para subirla: pendiente, guardada o en memoria.
+// Devuelve { file, uploadName } o null si no hay copia.
+export async function readLocalTrackFile(track, { pendingUploads, loadTrackFile }) {
+  let file = pendingUploads.get(track.id);
+  let uploadName = track.fileName || `${track.id}.mp3`;
+  if (!file) {
+    const stored = await loadTrackFile(track.id);
+    if (stored) {
+      const blob = new Blob([stored.buffer], { type: stored.type || 'audio/mpeg' });
+      uploadName = track.fileName || stored.name || uploadName;
+      file = asFile(blob, uploadName, stored.type || blob.type || 'audio/mpeg', stored.lastModified || track.lastModified || Date.now());
+    } else if (track.url && track.url.startsWith('blob:')) {
+      try {
+        const resp = await fetch(track.url);
+        if (resp.ok) {
+          const blob = await resp.blob();
+          file = asFile(blob, uploadName, blob.type || 'audio/mpeg', track.lastModified || Date.now());
+        }
+      } catch {}
+    }
+  } else if (typeof file.name === 'string') {
+    uploadName = file.name;
+  }
+  return file ? { file, uploadName } : null;
+}
+
+// Apunta en la pista el fichero remoto recién subido (o adoptado)
+export function markTrackUploaded(track, fields, { path, version, size }, { pendingUploads }) {
+  track[fields.path] = path;
+  track[fields.version] = version ?? null;
+  track[fields.size] = size ?? null;
+  track[fields.updatedAt] = Date.now();
+  track.isRemote = true;
+  track.urlExpiresAt = 0;
+  pendingUploads.delete(track.id);
+}
+
+// Guarda el audio descargado y deja la pista lista para sonar
+export async function applyDownloadedAudio(track, blob, { fileName, fileType, storeTrackFile }) {
+  const name = fileName || track.fileName || `${track.id}.mp3`;
+  const type = fileType || blob.type || 'audio/mpeg';
+  await storeTrackFile(track.id, asFile(blob, name, type, Date.now())).catch(console.error);
+  if (track.url && track.url.startsWith('blob:')) {
+    try { URL.revokeObjectURL(track.url); } catch {}
+  }
+  track.url = URL.createObjectURL(blob);
+  track.size = blob.size;
+  track.fileName = name;
+  track.lastModified = Date.now();
+  track.isRemote = true;
+  track.urlExpiresAt = 0;
+}
+
+// El fichero remoto ya no existe: si hay copia local, se vuelve a subir; si no, se reintenta más tarde
+export function handleMissingRemoteAudio(track, fields, { pendingUploads, persistLocalPlaylist, onStatusChange, requestSync, onError, message }) {
+  if (!pendingUploads.has(track.id)) {
+    track._remoteRetryAt = Date.now() + 5 * 60 * 1000;
+    return;
+  }
+  track[fields.path] = null;
+  track[fields.version] = null;
+  track[fields.size] = null;
+  track[fields.updatedAt] = null;
+  track.isRemote = false;
+  track.urlExpiresAt = 0;
+  track._sync = 'queued';
+  persistLocalPlaylist();
+  onStatusChange();
+  requestSync({ loadRemote: false, onlyTrackIds: [track.id] });
+  onError(message);
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Pistas cuyo audio ya está en la nube (el nombre del fichero empieza por su id):
+// se enlazan sin volver a subirlas. remoteFiles: [{ name, path, version, size }]
+export function adoptRemoteAudio(candidates, remoteFiles, fields, { pendingUploads }) {
+  const byId = new Map();
+  remoteFiles.forEach(file => {
+    const id = String(file.name || '').substring(0, 36);
+    if (UUID_RE.test(id)) byId.set(id.toLowerCase(), file);
+  });
+  if (!byId.size) return 0;
+  let adopted = 0;
+  candidates.forEach(track => {
+    if (track[fields.path]) return;
+    const remote = byId.get(String(track.id).toLowerCase());
+    if (!remote) return;
+    markTrackUploaded(track, fields, remote, { pendingUploads });
+    track._sync = null;
+    adopted += 1;
+  });
+  return adopted;
+}
+
+// Sube las pistas una a una y lleva la cuenta del progreso
+export async function uploadTracksInOrder(candidates, uploadOne, {
+  fields,
+  syncState,
+  sizeByTrack = new Map(),
+  estimateTrackUploadSize,
+  schedulePlaylistRender,
+  onStatusChange,
+  scheduleStorageStatsUpdate,
+}) {
+  if (!candidates.length) return;
+  for (const track of candidates) {
+    track._sync = 'uploading';
+    schedulePlaylistRender();
+    await uploadOne(track);
+    if (track[fields.path]) {
+      syncState.progressDone += 1;
+      const size = sizeByTrack.get(track.id) || estimateTrackUploadSize(track) || 0;
+      if (Number.isFinite(size) && size > 0) {
+        syncState.pendingBytesDone += size;
+        if (Number.isFinite(syncState.pendingBytesTotal) && syncState.pendingBytesTotal > 0) {
+          syncState.pendingBytesDone = Math.min(syncState.pendingBytesDone, syncState.pendingBytesTotal);
+        }
+      }
+      track._sync = 'done';
+    } else {
+      track._sync = track._sync || null;
+    }
+    onStatusChange();
+    schedulePlaylistRender();
+  }
+  scheduleStorageStatsUpdate();
+}
+
+// ---------- Listas: qué guardar y qué no borrar ----------
+
+// Listas que hay que subir: las cambiadas desde el último guardado y las renombradas.
+// Devuelve [{ playlist, desiredPath, meta, pathChanged }].
+export function planPlaylistSaves({ playlists, perListMeta, getPlaylistPath, versionKey, normalizePath = path => path }) {
+  const plan = [];
+  playlists.forEach(playlist => {
+    if (playlist.isAuto) return;
+    const desiredPath = getPlaylistPath(playlist);
+    const meta = perListMeta[playlist.id] || { path: desiredPath, [versionKey]: null };
+    const pathChanged = Boolean(meta.path) && normalizePath(meta.path) !== normalizePath(desiredPath);
+    if (!pathChanged && meta.path && meta[versionKey] && meta.savedUpdatedAt === playlist.updatedAt) return;
+    plan.push({ playlist, desiredPath, meta, pathChanged });
+  });
+  return plan;
+}
+
+// Nunca se borra el fichero actual de una lista (p. ej., si se volvió al nombre anterior)
+export function keepActivePlaylistFiles(pendingDeletions, playlists, getPlaylistPath, normalizePath = path => path) {
+  const active = new Set((playlists || []).filter(pl => !pl.isAuto).map(pl => normalizePath(getPlaylistPath(pl))));
+  Array.from(pendingDeletions).forEach(path => {
+    if (active.has(normalizePath(path))) pendingDeletions.delete(path);
+  });
+}
+
+// ---------- Estado guardado en localStorage ----------
+
+export function readSidecarState({ pendingKey, metaKey, normalizePath = path => String(path) }) {
+  const out = { pending: [], meta: null };
+  try {
+    const arr = JSON.parse(localStorage.getItem(pendingKey) || 'null');
+    if (Array.isArray(arr)) out.pending = arr.map(normalizePath);
+  } catch {}
+  try {
+    const meta = JSON.parse(localStorage.getItem(metaKey) || 'null');
+    if (meta && typeof meta === 'object') out.meta = meta;
+  } catch {}
+  return out;
+}
+
+export function writeSidecarState({ pendingKey, metaKey, pendingDeletions, perListMeta, normalizePath = path => String(path) }) {
+  try {
+    localStorage.setItem(pendingKey, JSON.stringify(Array.from(pendingDeletions || []).map(normalizePath)));
+  } catch {}
+  try {
+    if (perListMeta && typeof perListMeta === 'object') localStorage.setItem(metaKey, JSON.stringify(perListMeta));
+  } catch {}
+}
+
 // ---------- Progreso de audiolibros (_audiobook.json) ----------
 
 // read(): { status: 'ok', data } | { status: 'missing' } | { status: 'error' }

@@ -1,0 +1,279 @@
+{
+  "dropbox": {
+    "tracks": [
+      {
+        "id": "01",
+        "path": "/tracks/00000000-0000-4000-8000-000000000001-uno.mp3",
+        "version": "set",
+        "size": 9,
+        "isRemote": true,
+        "hasBlobUrl": true,
+        "sync": null,
+        "retryInMs": null,
+        "fileName": "uno.mp3"
+      },
+      {
+        "id": "02",
+        "path": null,
+        "version": null,
+        "size": null,
+        "isRemote": false,
+        "hasBlobUrl": false,
+        "sync": "queued",
+        "retryInMs": null,
+        "fileName": "dos.mp3"
+      },
+      {
+        "id": "03",
+        "path": "/tracks/no-existe-3",
+        "version": null,
+        "size": null,
+        "isRemote": true,
+        "hasBlobUrl": false,
+        "sync": null,
+        "retryInMs": 300000,
+        "fileName": "tres.mp3"
+      },
+      {
+        "id": "04",
+        "path": "/tracks/00000000-0000-4000-8000-000000000004-cuatro.mp3",
+        "version": "set",
+        "size": 12,
+        "isRemote": true,
+        "hasBlobUrl": false,
+        "sync": null,
+        "retryInMs": null,
+        "fileName": "cuatro.mp3"
+      },
+      {
+        "id": "05",
+        "path": "/tracks/00000000-0000-4000-8000-000000000005-cinco_grande.mp3",
+        "version": "set",
+        "size": 9437184,
+        "isRemote": true,
+        "hasBlobUrl": false,
+        "sync": null,
+        "retryInMs": null,
+        "fileName": "cinco grande.mp3"
+      },
+      {
+        "id": "06",
+        "path": "/tracks/00000000-0000-4000-8000-000000000006-seis.mp3",
+        "version": "set",
+        "size": 10,
+        "isRemote": true,
+        "hasBlobUrl": false,
+        "sync": null,
+        "retryInMs": null,
+        "fileName": "seis.mp3"
+      },
+      {
+        "id": "07",
+        "path": null,
+        "version": null,
+        "size": null,
+        "isRemote": false,
+        "hasBlobUrl": false,
+        "sync": "error",
+        "retryInMs": null,
+        "fileName": "siete.mp3"
+      },
+      {
+        "id": "08",
+        "path": "/tracks/00000000-0000-4000-8000-000000000008-ocho.mp3",
+        "version": "set",
+        "size": 17,
+        "isRemote": true,
+        "hasBlobUrl": false,
+        "sync": null,
+        "retryInMs": null,
+        "fileName": "ocho.mp3"
+      }
+    ],
+    "pendingUploads": [
+      "02"
+    ],
+    "remoteAudio": {
+      "/tracks/00000000-0000-4000-8000-000000000001-uno.mp3": 9,
+      "/tracks/00000000-0000-4000-8000-000000000004-cuatro.mp3": 12,
+      "/tracks/00000000-0000-4000-8000-000000000005-cinco_grande.mp3": 9437184,
+      "/tracks/00000000-0000-4000-8000-000000000006-seis.mp3": 10,
+      "/tracks/00000000-0000-4000-8000-000000000008-ocho.mp3": 17
+    },
+    "downloads": {
+      "a": true,
+      "b": true,
+      "again": true,
+      "missingWithCopy": false,
+      "missingNoCopy": false,
+      "retryAfter": false
+    },
+    "stored": [
+      [
+        "01",
+        "AUDIO-UNO"
+      ]
+    ],
+    "requests": [
+      "files/upload",
+      "files/upload_session/start",
+      "files/upload_session/finish",
+      "session-commit",
+      "files/upload",
+      "files/upload",
+      "files/get_temporary_link",
+      "download-link",
+      "files/get_temporary_link",
+      "files/get_temporary_link"
+    ],
+    "progress": {
+      "lastSync": 1700000000000,
+      "error": null
+    },
+    "errors": [
+      "No se encontró copia local de siete.mp3. Vuelve a importarla para subir.",
+      "Archivo no encontrado en Dropbox. Re-subiendo desde copia local."
+    ],
+    "unused": [
+      true,
+      0
+    ]
+  },
+  "webdav": {
+    "tracks": [
+      {
+        "id": "01",
+        "path": "/audio/00000000-0000-4000-8000-000000000001_uno.mp3",
+        "version": "set",
+        "size": 9,
+        "isRemote": true,
+        "hasBlobUrl": true,
+        "sync": null,
+        "retryInMs": null,
+        "fileName": "uno.mp3"
+      },
+      {
+        "id": "02",
+        "path": null,
+        "version": null,
+        "size": null,
+        "isRemote": false,
+        "hasBlobUrl": false,
+        "sync": "queued",
+        "retryInMs": null,
+        "fileName": "dos.mp3"
+      },
+      {
+        "id": "03",
+        "path": "/audio/no-existe-3",
+        "version": null,
+        "size": null,
+        "isRemote": true,
+        "hasBlobUrl": false,
+        "sync": null,
+        "retryInMs": 300000,
+        "fileName": "tres.mp3"
+      },
+      {
+        "id": "04",
+        "path": "/audio/00000000-0000-4000-8000-000000000004_cuatro.mp3",
+        "version": "set",
+        "size": 12,
+        "isRemote": true,
+        "hasBlobUrl": false,
+        "sync": null,
+        "retryInMs": null,
+        "fileName": "cuatro.mp3"
+      },
+      {
+        "id": "05",
+        "path": "/audio/00000000-0000-4000-8000-000000000005_cinco_grande.mp3",
+        "version": "set",
+        "size": 9437184,
+        "isRemote": true,
+        "hasBlobUrl": false,
+        "sync": null,
+        "retryInMs": null,
+        "fileName": "cinco grande.mp3"
+      },
+      {
+        "id": "06",
+        "path": "/audio/00000000-0000-4000-8000-000000000006_seis.mp3",
+        "version": "set",
+        "size": 10,
+        "isRemote": true,
+        "hasBlobUrl": false,
+        "sync": null,
+        "retryInMs": null,
+        "fileName": "seis.mp3"
+      },
+      {
+        "id": "07",
+        "path": null,
+        "version": null,
+        "size": null,
+        "isRemote": false,
+        "hasBlobUrl": false,
+        "sync": "error",
+        "retryInMs": null,
+        "fileName": "siete.mp3"
+      },
+      {
+        "id": "08",
+        "path": "/audio/00000000-0000-4000-8000-000000000008_ocho.mp3",
+        "version": "set",
+        "size": 17,
+        "isRemote": true,
+        "hasBlobUrl": false,
+        "sync": null,
+        "retryInMs": null,
+        "fileName": "ocho.mp3"
+      }
+    ],
+    "pendingUploads": [
+      "02"
+    ],
+    "remoteAudio": {
+      "/audio/00000000-0000-4000-8000-000000000001_uno.mp3": 9,
+      "/audio/00000000-0000-4000-8000-000000000004_cuatro.mp3": 12,
+      "/audio/00000000-0000-4000-8000-000000000005_cinco_grande.mp3": 9437184,
+      "/audio/00000000-0000-4000-8000-000000000006_seis.mp3": 10,
+      "/audio/00000000-0000-4000-8000-000000000008_ocho.mp3": 17
+    },
+    "downloads": {
+      "a": true,
+      "b": true,
+      "again": true,
+      "missingWithCopy": false,
+      "missingNoCopy": false,
+      "retryAfter": false
+    },
+    "stored": [
+      [
+        "01",
+        "AUDIO-UNO"
+      ]
+    ],
+    "requests": [
+      "PROPFIND /audio/",
+      "PUT /audio/00000000-0000-4000-8000-000000000004_cuatro.mp3",
+      "PUT /audio/00000000-0000-4000-8000-000000000005_cinco_grande.mp3",
+      "PUT /audio/00000000-0000-4000-8000-000000000006_seis.mp3",
+      "GET /audio/00000000-0000-4000-8000-000000000001_uno.mp3",
+      "GET /audio/no-existe-2",
+      "GET /audio/no-existe-3"
+    ],
+    "progress": {
+      "lastSync": 1700000000000,
+      "error": null
+    },
+    "errors": [
+      "No se encontró copia local de siete.mp3. Vuelve a importarla para subir.",
+      "Archivo no encontrado en el servidor. Re-subiendo desde copia local."
+    ],
+    "unused": [
+      true,
+      0
+    ]
+  }
+}

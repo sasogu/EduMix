@@ -10,6 +10,18 @@ import {
   selectPlaylistsToDownload,
   syncAudiobookDocument,
   createSyncRunner,
+  retryDelay,
+  createInFlight,
+  readLocalTrackFile,
+  markTrackUploaded,
+  applyDownloadedAudio,
+  handleMissingRemoteAudio,
+  adoptRemoteAudio,
+  uploadTracksInOrder,
+  planPlaylistSaves,
+  keepActivePlaylistFiles,
+  readSidecarState,
+  writeSidecarState,
 } from './cloud-sync-core.js';
 
 const FIELDS = PROVIDER_FIELDS.webdav;
@@ -60,7 +72,7 @@ export function createWebdavSync({
   const syncState = createSyncState();
   let perListMeta = {};
   let settingsMeta = { etag: null, serverModified: null };
-  const remoteLinkInFlight = new Map();
+  const remoteDownloads = createInFlight();
   let pendingDeletions = new Set();
 
   // === Auth ===
@@ -187,29 +199,13 @@ export function createWebdavSync({
     try {
       const listing = await propfind(`${baseUrl()}/audio/`, '1');
       if (!listing) return;
-      const remoteByUuid = new Map();
-      for (const file of listing) {
-        if (file.isCollection) continue;
-        const filename = decodeURIComponent((file.href || '').split('/').pop());
-        const uuid = filename.substring(0, 36);
-        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uuid)) {
-          remoteByUuid.set(uuid, file);
-        }
-      }
-      if (!remoteByUuid.size) return;
-      let adopted = 0;
-      for (const track of candidates) {
-        const remote = remoteByUuid.get(track.id);
-        if (!remote) continue;
-        track.webdavPath = remote.href;
-        track.webdavEtag = remote.etag || null;
-        track.webdavSize = remote.contentLength || null;
-        track.webdavUpdatedAt = Date.now();
-        track.isRemote = true;
-        track._sync = null;
-        pendingUploads.delete(track.id);
-        adopted++;
-      }
+      const remoteFiles = listing.filter(file => !file.isCollection).map(file => ({
+        name: decodeURIComponent((file.href || '').split('/').pop()),
+        path: file.href,
+        version: file.etag || null,
+        size: file.contentLength || null,
+      }));
+      const adopted = adoptRemoteAudio(candidates, remoteFiles, FIELDS, { pendingUploads });
       if (adopted) {
         persistLocalPlaylist();
         console.info(`[webdav] Adopted ${adopted} existing remote files, skipping upload.`);
@@ -285,23 +281,12 @@ export function createWebdavSync({
     if (Array.isArray(data?.webdavPendingDeletions)) {
       pendingDeletions = new Set(data.webdavPendingDeletions);
     }
-    try {
-      const raw = localStorage.getItem(SK_PENDING);
-      if (raw) {
-        const arr = JSON.parse(raw);
-        if (Array.isArray(arr)) arr.forEach(p => pendingDeletions.add(String(p)));
-      }
-    } catch {}
     if (data?.webdavPerListMeta && typeof data.webdavPerListMeta === 'object') {
       perListMeta = data.webdavPerListMeta;
     }
-    try {
-      const raw = localStorage.getItem(SK_PER_LIST_META);
-      if (raw) {
-        const meta = JSON.parse(raw);
-        if (meta && typeof meta === 'object') perListMeta = { ...(perListMeta || {}), ...meta };
-      }
-    } catch {}
+    const sidecar = readSidecarState({ pendingKey: SK_PENDING, metaKey: SK_PER_LIST_META });
+    sidecar.pending.forEach(p => pendingDeletions.add(p));
+    if (sidecar.meta) perListMeta = { ...(perListMeta || {}), ...sidecar.meta };
     if (data?.webdavSettingsMeta && typeof data.webdavSettingsMeta === 'object') {
       settingsMeta = data.webdavSettingsMeta;
     }
@@ -316,14 +301,7 @@ export function createWebdavSync({
   }
 
   function persistSidecarState() {
-    try {
-      localStorage.setItem(SK_PENDING, JSON.stringify(Array.from(pendingDeletions)));
-    } catch {}
-    try {
-      if (perListMeta && typeof perListMeta === 'object') {
-        localStorage.setItem(SK_PER_LIST_META, JSON.stringify(perListMeta));
-      }
-    } catch {}
+    writeSidecarState({ pendingKey: SK_PENDING, metaKey: SK_PER_LIST_META, pendingDeletions, perListMeta });
   }
 
   // === Inspección ===
@@ -347,10 +325,7 @@ export function createWebdavSync({
     if (!track || !track.webdavPath) return false;
     if (track.url && track.url.startsWith('blob:')) return true;
     if (track._remoteRetryAt && Date.now() < track._remoteRetryAt) return false;
-    if (remoteLinkInFlight.has(track.id)) {
-      try { return await remoteLinkInFlight.get(track.id); } finally {}
-    }
-    const run = (async () => {
+    return remoteDownloads.run(track.id, async () => {
       if (!isConnected()) return false;
       try {
         const response = await fetch(track.webdavPath, {
@@ -358,21 +333,10 @@ export function createWebdavSync({
         });
         if (!response.ok) {
           if (response.status === 404 || response.status === 410) {
-            if (pendingUploads.has(track.id)) {
-              track.webdavPath = null;
-              track.webdavEtag = null;
-              track.webdavSize = null;
-              track.webdavUpdatedAt = null;
-              track.isRemote = false;
-              track.urlExpiresAt = 0;
-              track._sync = 'queued';
-              persistLocalPlaylist();
-              onStatusChange();
-              requestSync({ loadRemote: false, onlyTrackIds: [track.id] });
-              onError('Archivo no encontrado en el servidor. Re-subiendo desde copia local.');
-            } else {
-              track._remoteRetryAt = Date.now() + 5 * 60 * 1000;
-            }
+            handleMissingRemoteAudio(track, FIELDS, {
+              pendingUploads, persistLocalPlaylist, onStatusChange, requestSync, onError,
+              message: 'Archivo no encontrado en el servidor. Re-subiendo desde copia local.',
+            });
           } else {
             track._remoteRetryAt = Date.now() + 60 * 1000;
             onError('No se pudo obtener el audio desde el servidor WebDAV.');
@@ -380,21 +344,7 @@ export function createWebdavSync({
           return false;
         }
         const blob = await response.blob();
-        const fileName = track.fileName || `${track.id}.mp3`;
-        const fileType = blob.type || 'audio/mpeg';
-        const fileLike = typeof File === 'function'
-          ? new File([blob], fileName, { type: fileType, lastModified: Date.now() })
-          : blob;
-        await storeTrackFile(track.id, fileLike).catch(console.error);
-        if (track.url && track.url.startsWith('blob:')) {
-          try { URL.revokeObjectURL(track.url); } catch {}
-        }
-        track.url = URL.createObjectURL(blob);
-        track.size = blob.size;
-        track.fileName = fileName;
-        track.lastModified = Date.now();
-        track.isRemote = true;
-        track.urlExpiresAt = 0;
+        await applyDownloadedAudio(track, blob, { storeTrackFile });
         return true;
       } catch (error) {
         console.error('Error descargando pista desde WebDAV', error);
@@ -402,47 +352,21 @@ export function createWebdavSync({
         onError('No se pudo obtener el audio desde el servidor WebDAV.');
         return false;
       }
-    })();
-    remoteLinkInFlight.set(track.id, run);
-    try { return await run; } finally { remoteLinkInFlight.delete(track.id); }
+    });
   }
 
   // === Subida de pistas ===
   async function uploadOneTrackWithRetry(track) {
-    let file = pendingUploads.get(track.id);
-    let uploadName = track.fileName || `${track.id}.mp3`;
-    if (!file) {
-      const stored = await loadTrackFile(track.id);
-      if (stored) {
-        const blob = new Blob([stored.buffer], { type: stored.type || 'audio/mpeg' });
-        uploadName = track.fileName || stored.name || uploadName;
-        file = typeof File === 'function'
-          ? new File([blob], uploadName, { type: stored.type || blob.type || 'audio/mpeg', lastModified: stored.lastModified || track.lastModified || Date.now() })
-          : blob;
-      } else if (track.url && track.url.startsWith('blob:')) {
-        try {
-          const resp = await fetch(track.url);
-          if (resp.ok) {
-            const blob = await resp.blob();
-            file = typeof File === 'function'
-              ? new File([blob], uploadName, { type: blob.type || 'audio/mpeg', lastModified: track.lastModified || Date.now() })
-              : blob;
-          }
-        } catch {}
-      }
-    } else if (typeof file.name === 'string') {
-      uploadName = file.name;
-    }
-    if (!file) {
+    const local = await readLocalTrackFile(track, { pendingUploads, loadTrackFile });
+    if (!local) {
       track._sync = 'error';
       onError(`No se encontró copia local de ${track.name || track.fileName}. Vuelve a importarla para subir.`);
       return;
     }
-    const safeName = sanitizeFileName(uploadName);
-    const remotePath = `${baseUrl()}/audio/${track.id}_${safeName}`;
+    const { file, uploadName } = local;
+    const remotePath = `${baseUrl()}/audio/${track.id}_${sanitizeFileName(uploadName)}`;
     const maxRetries = 5;
-    let attempt = 0;
-    while (attempt <= maxRetries) {
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       try {
         const response = await fetch(remotePath, {
           method: 'PUT',
@@ -452,76 +376,46 @@ export function createWebdavSync({
           },
           body: file,
         });
-        if (!response.ok) {
-          if (attempt >= maxRetries) {
-            track._sync = 'error';
-            onError(`Error subiendo ${uploadName}.`);
-            return;
-          }
-          await sleep(Math.min(16000, 1000 * Math.pow(2, attempt)) + Math.random() * 300);
-          attempt += 1;
-          continue;
-        }
-        const rawEtag = response.headers.get('ETag');
-        track.webdavPath = remotePath;
-        track.webdavEtag = rawEtag ? rawEtag.replace(/^"|"$/g, '') : null;
-        track.webdavSize = file.size || null;
-        track.webdavUpdatedAt = Date.now();
-        track.isRemote = true;
-        track.urlExpiresAt = 0;
-        pendingUploads.delete(track.id);
-        persistLocalPlaylist();
-        return;
-      } catch (error) {
-        if (attempt >= maxRetries) {
-          console.error(`No se pudo subir ${uploadName}`, error);
-          track._sync = 'error';
-          onError(`Error subiendo ${uploadName}.`);
+        if (response.ok) {
+          const rawEtag = response.headers.get('ETag');
+          markTrackUploaded(track, FIELDS, {
+            path: remotePath,
+            version: rawEtag ? rawEtag.replace(/^"|"$/g, '') : null,
+            size: file.size || null,
+          }, { pendingUploads });
+          persistLocalPlaylist();
           return;
         }
-        await sleep(Math.min(16000, 1000 * Math.pow(2, attempt)) + Math.random() * 300);
-        attempt += 1;
+      } catch (error) {
+        if (attempt >= maxRetries) console.error(`No se pudo subir ${uploadName}`, error);
       }
+      if (attempt >= maxRetries) break;
+      await sleep(retryDelay(attempt));
     }
+    track._sync = 'error';
+    onError(`Error subiendo ${uploadName}.`);
   }
 
   async function uploadPendingTracks(list, options = {}) {
     const candidates = Array.isArray(list) ? list : getAllTracks().filter(t => !t.webdavPath);
-    const sizeByTrack = options?.sizeByTrack instanceof Map ? options.sizeByTrack : new Map();
-    if (!candidates.length) return;
-    for (const track of candidates) {
-      track._sync = 'uploading';
-      schedulePlaylistRender();
-      await uploadOneTrackWithRetry(track);
-      if (track.webdavPath) {
-        syncState.progressDone += 1;
-        const size = sizeByTrack.get(track.id) || estimateTrackUploadSize(track) || 0;
-        if (Number.isFinite(size) && size > 0) {
-          syncState.pendingBytesDone += size;
-          if (Number.isFinite(syncState.pendingBytesTotal) && syncState.pendingBytesTotal > 0) {
-            syncState.pendingBytesDone = Math.min(syncState.pendingBytesDone, syncState.pendingBytesTotal);
-          }
-        }
-        track._sync = 'done';
-      } else {
-        track._sync = track._sync || null;
-      }
-      onStatusChange();
-      schedulePlaylistRender();
-    }
-    scheduleStorageStatsUpdate();
+    await uploadTracksInOrder(candidates, uploadOneTrackWithRetry, {
+      fields: FIELDS,
+      syncState,
+      sizeByTrack: options?.sizeByTrack instanceof Map ? options.sizeByTrack : new Map(),
+      estimateTrackUploadSize,
+      schedulePlaylistRender,
+      onStatusChange,
+      scheduleStorageStatsUpdate,
+    });
   }
 
   // === Guardar playlists en WebDAV ===
   async function savePlaylistsPerList() {
     await ensureFolders();
-    for (const pl of state.playlists) {
-      if (pl.isAuto) continue;
+    const plan = planPlaylistSaves({ playlists: state.playlists, perListMeta, getPlaylistPath, versionKey: 'etag' });
+    for (const { playlist: pl, desiredPath, meta, pathChanged } of plan) {
       const payload = buildPlaylistPayload(pl, serializeTrack);
-      const desiredPath = getPlaylistPath(pl);
-      const meta = perListMeta[pl.id] || { path: desiredPath, etag: null };
-      if (meta.path === desiredPath && meta.etag && meta.savedUpdatedAt === pl.updatedAt) continue;
-      if (meta.path && meta.path !== desiredPath) {
+      if (pathChanged) {
         pendingDeletions.add(meta.path);
         meta.etag = null;
       }
@@ -688,9 +582,7 @@ export function createWebdavSync({
   // === Eliminaciones pendientes ===
   async function processPendingDeletions() {
     if (!pendingDeletions.size) return;
-    // Nunca borrar el fichero actual de una lista (p. ej. si se volvió al nombre anterior)
-    const activePaths = new Set((state.playlists || []).filter(pl => !pl.isAuto).map(pl => getPlaylistPath(pl)));
-    Array.from(pendingDeletions).forEach(path => { if (activePaths.has(path)) pendingDeletions.delete(path); });
+    keepActivePlaylistFiles(pendingDeletions, state.playlists, getPlaylistPath);
     const toDelete = Array.from(pendingDeletions);
     for (const path of toDelete) {
       try {

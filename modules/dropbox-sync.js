@@ -12,6 +12,18 @@ import {
   selectPlaylistsToDownload,
   syncAudiobookDocument,
   createSyncRunner,
+  retryDelay,
+  createInFlight,
+  readLocalTrackFile,
+  markTrackUploaded,
+  applyDownloadedAudio,
+  handleMissingRemoteAudio,
+  adoptRemoteAudio,
+  uploadTracksInOrder,
+  planPlaylistSaves,
+  keepActivePlaylistFiles,
+  readSidecarState,
+  writeSidecarState,
 } from './cloud-sync-core.js';
 
 const FIELDS = PROVIDER_FIELDS.dropbox;
@@ -93,7 +105,7 @@ export function createDropboxSync({
   let writeAvailableAt = 0;
   let readAvailableAt = 0;
   let readInFlight = 0;
-  const remoteLinkInFlight = new Map();
+  const remoteDownloads = createInFlight();
   const legacyPathPromises = new Map();
   let pendingDeletions = new Set();
 
@@ -296,13 +308,6 @@ export function createDropboxSync({
     if (Array.isArray(data?.pendingDeletions)) {
       pendingDeletions = new Set(data.pendingDeletions);
     }
-    try {
-      const raw = localStorage.getItem(SK_PENDING);
-      if (raw) {
-        const arr = JSON.parse(raw);
-        if (Array.isArray(arr)) arr.forEach(p => pendingDeletions.add(String(p).toLowerCase()));
-      }
-    } catch {}
     if (data?.playlistRev || data?.playlistServerModified) {
       playlistMeta.rev = data.playlistRev || null;
       playlistMeta.serverModified = data.playlistServerModified || null;
@@ -310,13 +315,9 @@ export function createDropboxSync({
     if (data?.perListMeta && typeof data.perListMeta === 'object') {
       perListMeta = data.perListMeta;
     }
-    try {
-      const raw = localStorage.getItem(SK_PER_LIST_META);
-      if (raw) {
-        const meta = JSON.parse(raw);
-        if (meta && typeof meta === 'object') perListMeta = { ...(perListMeta || {}), ...meta };
-      }
-    } catch {}
+    const sidecar = readSidecarState({ pendingKey: SK_PENDING, metaKey: SK_PER_LIST_META, normalizePath: lowerPath });
+    sidecar.pending.forEach(p => pendingDeletions.add(p));
+    if (sidecar.meta) perListMeta = { ...(perListMeta || {}), ...sidecar.meta };
     if (data?.settingsMeta && typeof data.settingsMeta === 'object') {
       settingsMeta = data.settingsMeta;
     }
@@ -333,17 +334,7 @@ export function createDropboxSync({
   }
 
   function persistSidecarState() {
-    try {
-      if (pendingDeletions && typeof pendingDeletions.forEach === 'function') {
-        const arr = Array.from(pendingDeletions).map(p => String(p).toLowerCase());
-        localStorage.setItem(SK_PENDING, JSON.stringify(arr));
-      }
-    } catch {}
-    try {
-      if (perListMeta && typeof perListMeta === 'object') {
-        localStorage.setItem(SK_PER_LIST_META, JSON.stringify(perListMeta));
-      }
-    } catch {}
+    writeSidecarState({ pendingKey: SK_PENDING, metaKey: SK_PER_LIST_META, pendingDeletions, perListMeta, normalizePath: lowerPath });
   }
 
   // === Inspección de estado ===
@@ -440,9 +431,7 @@ export function createDropboxSync({
     if (track.url && track.url.startsWith('blob:')) return true;
     const deadline = Date.now() + (priority ? PRIORITY_WAIT_MS : 0);
     for (;;) {
-      if (remoteLinkInFlight.has(track.id)) {
-        try { return await remoteLinkInFlight.get(track.id); } finally {}
-      }
+      if (remoteDownloads.has(track.id)) return remoteDownloads.get(track.id);
       const now = Date.now();
       const blockedUntil = Math.max(readAvailableAt, track._remoteRetryAt || 0);
       const busy = now < blockedUntil || readInFlight >= DROPBOX_READ_CONCURRENCY;
@@ -452,7 +441,7 @@ export function createDropboxSync({
     }
     readInFlight += 1;
     const done = (result) => { readInFlight = Math.max(0, readInFlight - 1); return result; };
-    const run = (async () => {
+    return remoteDownloads.run(track.id, async () => {
       const token = await ensureToken();
       if (!token) { onError('Debes volver a conectar tu Dropbox.'); return done(false); }
       try {
@@ -480,82 +469,38 @@ export function createDropboxSync({
         const download = await fetch(data.link);
         if (!download.ok) throw new Error('No se pudo descargar el archivo de Dropbox');
         const blob = await download.blob();
-        const fileName = track.fileName || data.metadata?.name || `${track.id}.mp3`;
-        const fileType = blob.type || download.headers.get('Content-Type') || 'audio/mpeg';
-        const fileLike = typeof File === 'function' ? new File([blob], fileName, { type: fileType, lastModified: Date.now() }) : blob;
-        await storeTrackFile(track.id, fileLike).catch(console.error);
-        if (track.url && track.url.startsWith('blob:')) {
-          try { URL.revokeObjectURL(track.url); } catch {}
-        }
-        track.url = URL.createObjectURL(blob);
-        track.size = blob.size;
-        track.fileName = fileName;
-        track.lastModified = Date.now();
-        track.isRemote = true;
-        track.urlExpiresAt = 0;
+        await applyDownloadedAudio(track, blob, {
+          fileName: track.fileName || data.metadata?.name,
+          fileType: blob.type || download.headers.get('Content-Type'),
+          storeTrackFile,
+        });
         return done(true);
       } catch (error) {
         console.error('Error obteniendo enlace temporal', error);
         const status = error.responseStatus;
         if (status === 409) {
           // La pista ya no está en Dropbox; re-subir si hay copia local
-          const hasLocalCopy = pendingUploads.has(track.id);
-          if (hasLocalCopy) {
-            track.dropboxPath = null;
-            track.dropboxRev = null;
-            track.dropboxSize = null;
-            track.dropboxUpdatedAt = null;
-            track.isRemote = false;
-            track.urlExpiresAt = 0;
-            track._sync = 'queued';
-            persistLocalPlaylist();
-            onStatusChange();
-            requestSync({ loadRemote: false, onlyTrackIds: [track.id] });
-            onError('Archivo no encontrado en Dropbox. Re-subiendo desde copia local.');
-          } else {
-            track._remoteRetryAt = Date.now() + 5 * 60 * 1000;
-          }
+          handleMissingRemoteAudio(track, FIELDS, {
+            pendingUploads, persistLocalPlaylist, onStatusChange, requestSync, onError,
+            message: 'Archivo no encontrado en Dropbox. Re-subiendo desde copia local.',
+          });
         } else {
           onError('No se pudo obtener el audio desde Dropbox.');
         }
         return done(false);
       }
-    })();
-    remoteLinkInFlight.set(track.id, run);
-    try { return await run; } finally { remoteLinkInFlight.delete(track.id); }
+    });
   }
 
   // === Subida de pistas ===
   async function uploadOneTrackWithRetry(token, track) {
-    let file = pendingUploads.get(track.id);
-    let uploadName = track.fileName || `${track.id}.mp3`;
-    if (!file) {
-      const stored = await loadTrackFile(track.id);
-      if (stored) {
-        const blob = new Blob([stored.buffer], { type: stored.type || 'audio/mpeg' });
-        uploadName = track.fileName || stored.name || uploadName;
-        file = typeof File === 'function'
-          ? new File([blob], uploadName, { type: stored.type || blob.type || 'audio/mpeg', lastModified: stored.lastModified || track.lastModified || Date.now() })
-          : blob;
-      } else if (track.url && track.url.startsWith('blob:')) {
-        try {
-          const resp = await fetch(track.url);
-          if (resp.ok) {
-            const blob = await resp.blob();
-            file = typeof File === 'function'
-              ? new File([blob], uploadName, { type: blob.type || 'audio/mpeg', lastModified: track.lastModified || Date.now() })
-              : blob;
-          }
-        } catch {}
-      }
-    } else if (typeof file.name === 'string') {
-      uploadName = file.name;
-    }
-    if (!file) {
+    const local = await readLocalTrackFile(track, { pendingUploads, loadTrackFile });
+    if (!local) {
       track._sync = 'error';
       onError(`No se encontró copia local de ${track.name || track.fileName}. Vuelve a importarla para subir.`);
       return;
     }
+    const { file, uploadName } = local;
     const safeName = (uploadName || track.fileName || track.id).replace(/[^a-zA-Z0-9._-]+/g, '_');
     const remotePath = `/tracks/${track.id}-${safeName}`;
     const CHUNK_THRESHOLD = 8 * 1024 * 1024;
@@ -659,13 +604,11 @@ export function createDropboxSync({
           }
           metadata = await resp.json();
         }
-        track.dropboxPath = metadata.path_lower ?? metadata.path_display ?? remotePath;
-        track.dropboxRev = metadata.rev;
-        track.dropboxSize = metadata.size;
-        track.dropboxUpdatedAt = Date.now();
-        track.isRemote = true;
-        track.urlExpiresAt = 0;
-        pendingUploads.delete(track.id);
+        markTrackUploaded(track, FIELDS, {
+          path: metadata.path_lower ?? metadata.path_display ?? remotePath,
+          version: metadata.rev,
+          size: metadata.size,
+        }, { pendingUploads });
         persistLocalPlaylist();
         return;
       } catch (error) {
@@ -675,8 +618,7 @@ export function createDropboxSync({
           onError(`Error subiendo ${track.fileName}.`);
           return;
         }
-        const backoffMs = Math.min(16000, 1000 * Math.pow(2, attempt)) + Math.random() * 300;
-        await sleep(backoffMs);
+        await sleep(retryDelay(attempt));
         attempt += 1;
       }
     }
@@ -684,39 +626,33 @@ export function createDropboxSync({
 
   async function uploadPendingTracks(token, list, options = {}) {
     const candidates = Array.isArray(list) ? list : getAllTracks().filter(track => !track.dropboxPath);
-    const sizeByTrack = options?.sizeByTrack instanceof Map ? options.sizeByTrack : new Map();
+    await uploadTracksInOrder(candidates, track => uploadOneTrackWithRetry(token, track), {
+      fields: FIELDS,
+      syncState,
+      sizeByTrack: options?.sizeByTrack instanceof Map ? options.sizeByTrack : new Map(),
+      estimateTrackUploadSize,
+      schedulePlaylistRender,
+      onStatusChange,
+      scheduleStorageStatsUpdate,
+    });
+  }
+
+  // Audio que ya está en Dropbox (de otro dispositivo o de una subida interrumpida):
+  // se enlaza sin volver a subirlo
+  async function adoptExistingRemoteFiles(token, candidates) {
     if (!candidates.length) return;
-    const CONCURRENCY = 1;
-    let index = 0;
-    const worker = async () => {
-      while (true) {
-        const i = index;
-        index += 1;
-        const track = candidates[i];
-        if (!track) break;
-        track._sync = 'uploading';
-        schedulePlaylistRender();
-        await uploadOneTrackWithRetry(token, track);
-        if (track.dropboxPath) {
-          syncState.progressDone += 1;
-          const size = sizeByTrack.get(track.id) || estimateTrackUploadSize(track) || 0;
-          if (Number.isFinite(size) && size > 0) {
-            syncState.pendingBytesDone += size;
-            if (Number.isFinite(syncState.pendingBytesTotal) && syncState.pendingBytesTotal > 0) {
-              syncState.pendingBytesDone = Math.min(syncState.pendingBytesDone, syncState.pendingBytesTotal);
-            }
-          }
-          track._sync = 'done';
-        } else {
-          track._sync = track._sync || null;
-        }
-        onStatusChange();
-        schedulePlaylistRender();
-      }
-    };
-    const workers = Array.from({ length: Math.min(CONCURRENCY, candidates.length) }, () => worker());
-    await Promise.all(workers);
-    scheduleStorageStatsUpdate();
+    try {
+      const entries = await listTrackFiles(token);
+      const remoteFiles = entries.filter(e => e['.tag'] === 'file').map(e => ({
+        name: e.name,
+        path: e.path_lower,
+        version: e.rev || null,
+        size: e.size ?? null,
+      }));
+      if (adoptRemoteAudio(candidates, remoteFiles, FIELDS, { pendingUploads })) persistLocalPlaylist();
+    } catch (error) {
+      console.warn('[dropbox] No se pudo comprobar el audio ya subido', error);
+    }
   }
 
   // === Guardado de playlists en Dropbox ===
@@ -851,13 +787,9 @@ export function createDropboxSync({
   async function savePlaylistsPerList(token) {
     await ensurePlaylistsFolder(token);
     const moveTried = new Set();
-    for (const pl of state.playlists) {
-      if (pl.isAuto) continue;
+    const plan = planPlaylistSaves({ playlists: state.playlists, perListMeta, getPlaylistPath, versionKey: 'rev', normalizePath: lowerPath });
+    for (const { playlist: pl, desiredPath, meta, pathChanged } of plan) {
       const payload = buildPlaylistPayload(pl, serializeTrack);
-      const desiredPath = getPlaylistPath(pl);
-      const meta = perListMeta[pl.id] || { path: desiredPath, rev: null };
-      const pathChanged = meta.path && meta.path !== desiredPath;
-      if (!pathChanged && meta.rev && meta.savedUpdatedAt === pl.updatedAt) continue;
       const body = new Blob([JSON.stringify(payload)], { type: 'application/json' });
       const lcDesired = String(desiredPath).toLowerCase();
       const lcPrev = String(meta.path || '').toLowerCase();
@@ -1311,13 +1243,7 @@ export function createDropboxSync({
     if (!pendingDeletions.size) return;
     try {
       pendingDeletions = new Set(Array.from(pendingDeletions).map(p => String(p).toLowerCase()));
-      const desiredSet = new Set((state.playlists || []).map(pl => String(getPlaylistPath(pl)).toLowerCase()));
-      Array.from(pendingDeletions).forEach(p => {
-        if (desiredSet.has(p)) {
-          try { console.debug('[DELETE] omitir activo', p); } catch {}
-          pendingDeletions.delete(p);
-        }
-      });
+      keepActivePlaylistFiles(pendingDeletions, state.playlists, getPlaylistPath, lowerPath);
     } catch {}
     const deletions = Array.from(pendingDeletions);
     const CHUNK = 900;
@@ -1496,10 +1422,9 @@ export function createDropboxSync({
   }
 
   // === Comprobación: pistas con ruta en Dropbox cuyo archivo ya no existe ===
-  async function findMissingRemoteTracks() {
-    const token = await ensureToken();
-    if (!token) throw new Error('Debes volver a conectar tu Dropbox.');
-    const existing = new Set();
+  // Lista de /tracks completa (paginada); vacía si la carpeta aún no existe
+  async function listTrackFiles(token) {
+    const entries = [];
     let url = 'https://api.dropboxapi.com/2/files/list_folder';
     let body = { path: '/tracks', recursive: false, limit: 2000 };
     for (let guard = 0; guard < 200; guard += 1) {
@@ -1511,11 +1436,18 @@ export function createDropboxSync({
       if (response.status === 409) break; // carpeta /tracks inexistente: ninguna pista existe
       if (!response.ok) throw new Error(`Dropbox respondió ${response.status}`);
       const data = await response.json();
-      for (const e of data.entries || []) if (e.path_lower) existing.add(e.path_lower);
+      entries.push(...(data.entries || []));
       if (!data.has_more) break;
       url = 'https://api.dropboxapi.com/2/files/list_folder/continue';
       body = { cursor: data.cursor };
     }
+    return entries;
+  }
+
+  async function findMissingRemoteTracks() {
+    const token = await ensureToken();
+    if (!token) throw new Error('Debes volver a conectar tu Dropbox.');
+    const existing = new Set((await listTrackFiles(token)).map(e => e.path_lower).filter(Boolean));
     const seen = new Set();
     const missing = [];
     for (const track of getAllTracks()) {
@@ -1568,7 +1500,12 @@ export function createDropboxSync({
           await pullPlaylist(token);
         }
       }
-      await uploadPendingTracks(token, candidates, { sizeByTrack });
+      await adoptExistingRemoteFiles(token, candidates);
+      const toUpload = candidates.filter(t => !t.dropboxPath);
+      syncState.progressDone += candidates.length - toUpload.length;
+      syncState.progressTotal = toUpload.length + syncState.progressDone;
+      onStatusChange();
+      await uploadPendingTracks(token, toUpload, { sizeByTrack });
       await processPendingDeletions(token);
       if (pendingDeletions && pendingDeletions.size > 0) {
         await forceDeleteRemainder(token).catch(() => {});

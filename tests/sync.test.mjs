@@ -5,10 +5,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { runDropboxScenario, runWebdavScenario } from './sync-harness.mjs';
+import { runDropboxScenario, runWebdavScenario, runTrackScenario } from './sync-harness.mjs';
 import { createDropboxSync } from '../modules/dropbox-sync.js';
 import { createWebdavSync } from '../modules/webdav-sync.js';
-import { createSyncRunner, createSyncState, PROVIDER_FIELDS, createUploadEstimator, mergeRemotePlaylists, applyRemoteTrackEntry } from '../modules/cloud-sync-core.js';
+import { createSyncRunner, createSyncState, PROVIDER_FIELDS, createUploadEstimator, mergeRemotePlaylists, applyRemoteTrackEntry, planPlaylistSaves, keepActivePlaylistFiles, adoptRemoteAudio, createInFlight, handleMissingRemoteAudio } from '../modules/cloud-sync-core.js';
 
 const BASELINE = new URL('./fixtures/sync-baseline.json', import.meta.url);
 
@@ -209,4 +209,92 @@ test('escenario: la lista borrada no se recrea ni se vuelve a subir y el fichero
     assert.deepEqual(r.pendingDeletions, [], `${name}: sin borrados pendientes`);
     assert.ok(!Object.keys(r.remote).some(p => /clasica(\.json|_Clasica\.json)$/i.test(p) && !/nueva/i.test(p)), `${name}: el fichero con el nombre antiguo ya no está: ${Object.keys(r.remote)}`);
   }
+});
+
+// ---------- Pistas: subida y descarga (referencia propia) ----------
+const TRACK_BASELINE = new URL('./fixtures/sync-tracks-baseline.json', import.meta.url);
+
+test('pistas: subida, descarga y ficheros desaparecidos mantienen el comportamiento de referencia', async () => {
+  const snapshot = {
+    dropbox: await runTrackScenario('dropbox', createDropboxSync),
+    webdav: await runTrackScenario('webdav', createWebdavSync),
+  };
+  if (process.env.UPDATE_SYNC_BASELINE) {
+    writeFileSync(TRACK_BASELINE, `${JSON.stringify(snapshot, null, 2)}\n`);
+    return;
+  }
+  const expected = JSON.parse(readFileSync(TRACK_BASELINE, 'utf8'));
+  assert.deepEqual(JSON.parse(JSON.stringify(snapshot)), expected);
+});
+
+// ---------- Piezas comunes de la fase 2 ----------
+const lower = p => String(p).toLowerCase();
+
+test('planPlaylistSaves: solo las cambiadas o renombradas; en Dropbox no distingue mayúsculas', () => {
+  const getPlaylistPath = pl => `/Playlists/${pl.name}.json`;
+  const playlists = [
+    { id: 'a', name: 'Igual', updatedAt: 5 },
+    { id: 'b', name: 'Cambiada', updatedAt: 9 },
+    { id: 'c', name: 'Nuevo nombre', updatedAt: 5 },
+    { id: 'd', name: 'Nueva', updatedAt: 1 },
+    { id: 'auto', name: 'Fav', isAuto: true },
+  ];
+  const perListMeta = {
+    a: { path: '/playlists/igual.json', rev: 'r', savedUpdatedAt: 5 },
+    b: { path: '/Playlists/Cambiada.json', rev: 'r', savedUpdatedAt: 3 },
+    c: { path: '/Playlists/Viejo.json', rev: 'r', savedUpdatedAt: 5 },
+  };
+  const plan = planPlaylistSaves({ playlists, perListMeta, getPlaylistPath, versionKey: 'rev', normalizePath: lower });
+  assert.deepEqual(plan.map(p => [p.playlist.id, p.pathChanged]), [['b', false], ['c', true], ['d', false]]);
+  const strict = planPlaylistSaves({ playlists, perListMeta, getPlaylistPath, versionKey: 'rev' });
+  assert.ok(strict.some(p => p.playlist.id === 'a'), 'sin normalizar, la diferencia de mayúsculas cuenta como cambio');
+});
+
+test('keepActivePlaylistFiles: no borra el fichero actual de ninguna lista', () => {
+  const pending = new Set(['/playlists/rock.json', '/playlists/viejo.json']);
+  keepActivePlaylistFiles(pending, [{ id: 'r', name: 'Rock' }], pl => `/Playlists/${pl.name}.json`, lower);
+  assert.deepEqual([...pending], ['/playlists/viejo.json']);
+});
+
+test('adoptRemoteAudio: enlaza por id el audio ya subido y no toca las que ya tienen ruta', () => {
+  const id = '00000000-0000-4000-8000-0000000000aa';
+  const pendingUploads = new Map([[id, {}]]);
+  const t = { id }; const other = { id: '00000000-0000-4000-8000-0000000000bb', dropboxPath: '/tracks/x' };
+  const n = adoptRemoteAudio([t, other], [
+    { name: `${id}-cancion.mp3`, path: `/tracks/${id}-cancion.mp3`, version: 'r1', size: 7 },
+    { name: 'sin-uuid.mp3', path: '/tracks/sin-uuid.mp3' },
+    { name: '00000000-0000-4000-8000-0000000000bb-otra.mp3', path: '/tracks/otra' },
+  ], PROVIDER_FIELDS.dropbox, { pendingUploads });
+  assert.equal(n, 1);
+  assert.equal(t.dropboxPath, `/tracks/${id}-cancion.mp3`);
+  assert.equal(t.dropboxRev, 'r1');
+  assert.equal(other.dropboxPath, '/tracks/x');
+  assert.equal(pendingUploads.size, 0);
+});
+
+test('createInFlight: agrupa peticiones simultáneas y libera al acabar', async () => {
+  const inflight = createInFlight();
+  let calls = 0;
+  const task = () => new Promise(r => setTimeout(() => r(++calls), 5));
+  const [a, b] = await Promise.all([inflight.run('k', task), inflight.run('k', task)]);
+  assert.deepEqual([a, b, calls], [1, 1, 1]);
+  assert.equal(inflight.has('k'), false);
+  assert.equal(await inflight.run('k', task), 2);
+});
+
+test('handleMissingRemoteAudio: re-sube si hay copia local; si no, espera 5 minutos', () => {
+  const calls = [];
+  const deps = (pending) => ({
+    pendingUploads: new Map(pending), persistLocalPlaylist: () => calls.push('persist'), onStatusChange: () => {},
+    requestSync: o => calls.push(o.onlyTrackIds), onError: m => calls.push(m), message: 'falta',
+  });
+  const a = { id: 'a', webdavPath: 'x', webdavEtag: 'e', isRemote: true };
+  handleMissingRemoteAudio(a, PROVIDER_FIELDS.webdav, deps([['a', {}]]));
+  assert.equal(a.webdavPath, null);
+  assert.equal(a._sync, 'queued');
+  assert.deepEqual(calls, ['persist', ['a'], 'falta']);
+  const b = { id: 'b', webdavPath: 'y' };
+  handleMissingRemoteAudio(b, PROVIDER_FIELDS.webdav, deps([]));
+  assert.equal(b.webdavPath, 'y');
+  assert.ok(b._remoteRetryAt > Date.now());
 });

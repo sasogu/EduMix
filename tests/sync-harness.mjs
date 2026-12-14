@@ -69,8 +69,13 @@ function makeResponse(status, body = '', headers = {}) {
     status,
     headers: { get: k => (h.has(k.toLowerCase()) ? h.get(k.toLowerCase()) : null) },
     text: async () => text,
+    blob: async () => new Blob([text], { type: h.get('content-type') || '' }),
     json: async () => JSON.parse(text),
   };
+}
+
+function makeBlobResponse(status, content, type) {
+  return makeResponse(status, content, { 'Content-Type': type });
 }
 
 async function bodyText(body) {
@@ -87,8 +92,14 @@ function createFakeDropbox(files) {
   let revCounter = 100;
   const log = [];
   const jobs = new Map();
+  const sessions = new Map();
   const meta = (key, f) => ({ '.tag': 'file', name: f.path_display.split('/').pop(), path_lower: key, path_display: f.path_display, rev: f.rev, server_modified: f.server_modified, size: f.content.length });
   async function fetchImpl(url, init = {}) {
+    if (String(url).startsWith('https://dl.example.test')) {
+      const f = files.get(String(url).replace('https://dl.example.test', ''));
+      log.push('download-link');
+      return f ? makeBlobResponse(200, f.content, 'audio/mpeg') : makeResponse(404);
+    }
     const endpoint = String(url).replace(/^https:\/\/(api|content)\.dropboxapi\.com\/2\//, '');
     const arg = init.headers?.['Dropbox-API-Arg'] ? JSON.parse(init.headers['Dropbox-API-Arg']) : null;
     const json = init.body && !arg ? JSON.parse(await bodyText(init.body) || '{}') : null;
@@ -123,6 +134,33 @@ function createFakeDropbox(files) {
         const rev = `r${(revCounter += 1)}`;
         files.set(key, { path_display: arg.path, content: await bodyText(init.body), rev, server_modified: `2024-01-01T00:00:${String(revCounter % 60).padStart(2, '0')}Z` });
         return makeResponse(200, meta(key, files.get(key)));
+      }
+      case 'files/upload_session/start': {
+        const id = `ses${(revCounter += 1)}`;
+        sessions.set(id, await bodyText(init.body));
+        return makeResponse(200, { session_id: id });
+      }
+      case 'files/upload_session/append_v2': {
+        const { session_id: id, offset } = arg.cursor;
+        if (sessions.get(id)?.length !== offset) return makeResponse(409, { error_summary: 'incorrect_offset/' });
+        sessions.set(id, sessions.get(id) + await bodyText(init.body));
+        return makeResponse(200, null);
+      }
+      case 'files/upload_session/finish': {
+        const { session_id: id, offset } = arg.cursor;
+        if (sessions.get(id)?.length !== offset) return makeResponse(409, { error_summary: 'incorrect_offset/' });
+        const key = String(arg.commit.path).toLowerCase();
+        const rev = `r${(revCounter += 1)}`;
+        files.set(key, { path_display: arg.commit.path, content: sessions.get(id) + await bodyText(init.body), rev, server_modified: '2024-01-02T00:00:00Z' });
+        sessions.delete(id);
+        log.push('session-commit');
+        return makeResponse(200, meta(key, files.get(key)));
+      }
+      case 'files/get_temporary_link': {
+        const key = String(json.path).toLowerCase();
+        const f = files.get(key);
+        if (!f) return makeResponse(409, { error_summary: 'path/not_found/' });
+        return makeResponse(200, { link: `https://dl.example.test${key}`, metadata: meta(key, f) });
       }
       case 'files/move_v2': {
         const from = String(json.from_path).toLowerCase();
@@ -424,5 +462,92 @@ export async function runWebdavScenario(createWebdavSync) {
     errors: calls.errors,
     syncError: sync.getState().error ? String(sync.getState().error) : null,
     lastSync: sync.getState().lastSync,
+  };
+}
+
+// ---------- Pistas: subida, descarga y ficheros desaparecidos ----------
+// Mismo escenario en los dos proveedores (Dropbox y WebDAV).
+const U = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const BIG = 9 * 1024 * 1024; // por encima del umbral de subida por trozos de Dropbox
+
+export async function runTrackScenario(provider, createSync) {
+  installGlobals();
+  const isDropbox = provider === 'dropbox';
+  const fields = isDropbox
+    ? { path: 'dropboxPath', version: 'dropboxRev', size: 'dropboxSize' }
+    : { path: 'webdavPath', version: 'webdavEtag', size: 'webdavSize' };
+  const files = new Map();
+  const remoteAudio = (id, name, content) => {
+    if (isDropbox) {
+      const p = `/tracks/${id}-${name}`;
+      files.set(p.toLowerCase(), { path_display: p, content, rev: `rv-${id.slice(-2)}`, server_modified: '2024-01-01T00:00:00Z' });
+      return { [fields.path]: p.toLowerCase(), [fields.version]: `rv-${id.slice(-2)}`, [fields.size]: content.length };
+    }
+    const u = `${DAV_BASE}/audio/${id}_${name}`;
+    files.set(u, { content, etag: `et-${id.slice(-2)}` });
+    return { [fields.path]: u, [fields.version]: `et-${id.slice(-2)}`, [fields.size]: content.length };
+  };
+  const base = (id, name, extra = {}) => ({ id, name, fileName: name, updatedAt: 100, size: null, isRemote: false, ...extra });
+  // ya en la nube
+  const r1 = base(U(1), 'uno.mp3', { ...remoteAudio(U(1), 'uno.mp3', 'AUDIO-UNO'), isRemote: true });
+  // su fichero desapareció del servidor, con copia local pendiente / sin copia local
+  const r2 = base(U(2), 'dos.mp3', { [fields.path]: isDropbox ? '/tracks/no-existe-2' : `${DAV_BASE}/audio/no-existe-2`, isRemote: true });
+  const r3 = base(U(3), 'tres.mp3', { [fields.path]: isDropbox ? '/tracks/no-existe-3' : `${DAV_BASE}/audio/no-existe-3`, isRemote: true });
+  // por subir: pequeña en memoria, grande en memoria, guardada en IndexedDB, sin copia
+  const u4 = base(U(4), 'cuatro.mp3');
+  const u5 = base(U(5), 'cinco grande.mp3');
+  const u6 = base(U(6), 'seis.mp3');
+  const u7 = base(U(7), 'siete.mp3');
+  // ya existe en remoto con su uuid (WebDAV la adopta sin subir)
+  const u8 = base(U(8), 'ocho.mp3');
+  remoteAudio(U(8), 'ocho.mp3', 'AUDIO-OCHO-PREVIO');
+  const tracks = [r1, r2, r3, u4, u5, u6, u7, u8];
+  const playlist = { id: 'pl-a', name: 'A', updatedAt: 10, isAuto: false, tracks };
+  const fake = isDropbox ? createFakeDropbox(files) : createFakeWebdav(files);
+  globalThis.fetch = fake.fetchImpl;
+  if (isDropbox) localStorage.setItem('edumix-dropbox-auth', JSON.stringify({ accessToken: 'tok', refreshToken: 'ref', expiresAt: NOW + 3600_000 }));
+  else localStorage.setItem('edumix-webdav-auth', JSON.stringify({ serverUrl: DAV_ORIGIN, username: 'ana', appPassword: 'secreto' }));
+  const { deps, state, calls } = buildDeps(provider, [playlist]);
+  const stored = [];
+  deps.pendingUploads.set(u4.id, new File(['AUDIO-CUATRO'], 'cuatro.mp3', { type: 'audio/mpeg' }));
+  deps.pendingUploads.set(u5.id, new File(['G'.repeat(BIG)], 'cinco grande.mp3', { type: 'audio/mpeg' }));
+  deps.pendingUploads.set(r2.id, new File(['AUDIO-DOS'], 'dos.mp3', { type: 'audio/mpeg' }));
+  deps.loadTrackFile = async id => (id === u6.id ? { buffer: new TextEncoder().encode('AUDIO-SEIS').buffer, type: 'audio/mpeg', name: 'seis.mp3', lastModified: 5 } : null);
+  deps.storeTrackFile = async (id, file) => { stored.push([id, await file.text()]); };
+  const requested = [];
+  const sync = createSync(deps);
+  const origRequest = sync.requestSync;
+  await sync.performSync({ onlyTrackIds: [u4.id, u5.id, u6.id, u7.id, u8.id] });
+  const progress = { ...sync.getState() };
+  // descargas: dos peticiones simultáneas de la misma pista se agrupan
+  const [a, b] = await Promise.all([sync.ensureTrackUrl(r1), sync.ensureTrackUrl(r1)]);
+  const again = await sync.ensureTrackUrl(r1);
+  const missingWithCopy = await sync.ensureTrackUrl(r2);
+  const missingNoCopy = await sync.ensureTrackUrl(r3);
+  const retryAfter = await sync.ensureTrackUrl(r3);
+  const rel = v => (typeof v === 'string' ? v.replace(DAV_BASE, '').toLowerCase() : v);
+  return {
+    tracks: tracks.map(t => ({
+      id: t.id.slice(-2),
+      path: rel(t[fields.path]) ?? null,
+      version: t[fields.version] ? 'set' : null,
+      size: t[fields.size] ?? null,
+      isRemote: !!t.isRemote,
+      hasBlobUrl: typeof t.url === 'string' && t.url.startsWith('blob:'),
+      sync: t._sync ?? null,
+      retryInMs: t._remoteRetryAt ? t._remoteRetryAt - NOW : null,
+      fileName: t.fileName,
+    })),
+    pendingUploads: [...deps.pendingUploads.keys()].map(id => id.slice(-2)).sort(),
+    remoteAudio: Object.fromEntries([...files.entries()]
+      .filter(([k]) => /\/(tracks|audio)\//.test(k))
+      .map(([k, f]) => [rel(k), f.content.length])
+      .sort(([x], [y]) => x.localeCompare(y))),
+    downloads: { a, b, again, missingWithCopy, missingNoCopy, retryAfter },
+    stored: stored.map(([id, content]) => [id.slice(-2), content]),
+    requests: fake.log.filter(e => /download-link|get_temporary_link|upload|session|^GET \/audio|^PUT \/audio|^PROPFIND \/audio/.test(e)),
+    progress: { lastSync: progress.lastSync, error: progress.error ? String(progress.error) : null },
+    errors: calls.errors,
+    unused: [origRequest === sync.requestSync, requested.length],
   };
 }
