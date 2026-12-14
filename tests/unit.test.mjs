@@ -224,10 +224,55 @@ test('metadata-lookup: heurística sin red y búsqueda con MusicBrainz simulado'
   assert.equal(t2.artist, 'Ana');
   assert.equal(t2.album, 'Disco');
   const t3 = { id: 'c', name: 'Hola', duration: 10 };
-  await ensureTrackMetadata(t3);
+  assert.equal(await ensureTrackMetadata(t3), true);
   assert.equal(calls, 1, 'la segunda pista idéntica sale de la caché');
-  // Comportamiento heredado: un acierto de caché ya resuelto devuelve true sin aplicar los datos a la pista.
-  assert.equal(enhanced.length, 2);
+  assert.equal(t3.artist, 'Ana', 'el acierto de caché se aplica a la pista');
+  assert.equal(t3.album, 'Disco');
+  assert.equal(enhanced.length, 3);
+});
+
+test('metadata-lookup: un acierto de caché sin datos nuevos devuelve false', async () => {
+  const fetchFn = async () => ({ ok: true, json: async () => ({ recordings: [{ score: 95, title: 'Hola', 'artist-credit': [{ name: 'Ana' }] }] }) });
+  const { ensureTrackMetadata } = createMetadataLookup({ onTrackMetadataEnhanced() {}, fetchFn });
+  await ensureTrackMetadata({ id: 'a', name: 'Hola', duration: 10 });
+  const repetida = { id: 'z', name: 'Hola', duration: 10, artist: '' };
+  repetida.artist = 'Ya tenía';
+  assert.equal(await ensureTrackMetadata(repetida), false, 'con artista no hace nada');
+  let empty = 0;
+  const sinDatos = createMetadataLookup({ onTrackMetadataEnhanced() {}, fetchFn: async () => { empty += 1; return { ok: true, json: async () => ({ recordings: [] }) }; } });
+  assert.equal(await sinDatos.ensureTrackMetadata({ id: 'b', name: 'Nada', duration: 1 }), false);
+  assert.equal(await sinDatos.ensureTrackMetadata({ id: 'c', name: 'Nada', duration: 1 }), false);
+  assert.equal(empty, 1, '«no encontrado» queda en caché');
+});
+
+test('metadata-lookup: dos pistas iguales a la vez hacen una consulta y ambas reciben los datos', async () => {
+  let calls = 0;
+  const fetchFn = async () => { calls += 1; return { ok: true, json: async () => ({ recordings: [{ score: 99, title: 'Par', 'artist-credit': [{ name: 'Leo' }], releases: [{ title: 'LP' }] }] }) }; };
+  const { ensureTrackMetadata } = createMetadataLookup({ onTrackMetadataEnhanced() {}, fetchFn });
+  const a = { id: 'p1', name: 'Par', duration: 4 };
+  const b = { id: 'p2', name: 'Par', duration: 4 };
+  const [ra, rb] = await Promise.all([ensureTrackMetadata(a), ensureTrackMetadata(b)]);
+  assert.deepEqual([ra, rb, a.artist, b.artist, b.album, calls], [true, true, 'Leo', 'Leo', 'LP', 1]);
+});
+
+test('metadata-lookup: un fallo de red o un 503 no se guardan en caché y se reintenta', async () => {
+  let calls = 0;
+  let mode = 'offline';
+  const fetchFn = async () => {
+    calls += 1;
+    if (mode === 'offline') throw new Error('offline');
+    if (mode === '503') return { ok: false, status: 503, json: async () => ({}) };
+    return { ok: true, json: async () => ({ recordings: [{ score: 95, title: 'Tema', 'artist-credit': [{ name: 'Eva' }] }] }) };
+  };
+  const { ensureTrackMetadata } = createMetadataLookup({ onTrackMetadataEnhanced() {}, fetchFn });
+  const t = { id: 'r', name: 'Tema', duration: 3 };
+  assert.equal(await ensureTrackMetadata(t), false);
+  mode = '503';
+  assert.equal(await ensureTrackMetadata(t), false);
+  mode = 'ok';
+  assert.equal(await ensureTrackMetadata(t), true);
+  assert.equal(t.artist, 'Eva');
+  assert.equal(calls, 3, 'cada intento fallido vuelve a consultar');
 });
 
 test('metadata-lookup: puntuación baja o error de red no cambian la pista', async () => {

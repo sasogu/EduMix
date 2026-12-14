@@ -46,58 +46,96 @@ export function createMetadataLookup({ onTrackMetadataEnhanced, fetchFn = (...ar
     return String(str).replace(/["\\]/g, '\\$&');
   }
 
+  // Devuelve el resultado o null si MusicBrainz no lo encuentra; lanza si la consulta falla
+  // (red, 503 por límite de peticiones…), para no guardar en caché un «no encontrado» falso.
+  async function fetchRecording(title, artistHint) {
+    if (!title) return null;
+    const terms = [`recording:"${escapeMusicBrainzQuery(title)}"`];
+    if (artistHint) {
+      terms.push(`artist:"${escapeMusicBrainzQuery(artistHint)}"`);
+    }
+    const params = new URLSearchParams({
+      query: terms.join(' AND '),
+      fmt: 'json',
+      limit: '1',
+    });
+    const releaseSlot = await acquireMetadataSlot();
+    try {
+      await waitForMetadataCooldown();
+      const response = await fetchFn(`${MUSICBRAINZ_ENDPOINT}?${params.toString()}`, {
+        headers: {
+          'User-Agent': 'EduMix/1.3.5 (+https://github.com/sasogu/EduMix)',
+        },
+      });
+      if (!response.ok) {
+        throw new Error(`MusicBrainz respondió ${response.status}`);
+      }
+      const data = await response.json();
+      if (!data || !Array.isArray(data.recordings) || !data.recordings.length) {
+        return null;
+      }
+      const recording = data.recordings[0];
+      if (typeof recording?.score === 'number' && recording.score < 60) {
+        return null;
+      }
+      const artistCredit = Array.isArray(recording['artist-credit']) ? recording['artist-credit'] : [];
+      const artistName = artistCredit
+        .map(entry => entry?.name || entry?.artist?.name || '')
+        .filter(Boolean)
+        .join(' & ');
+      const releaseTitle = Array.isArray(recording.releases) && recording.releases.length
+        ? (recording.releases[0]?.title || '')
+        : '';
+      return {
+        artist: artistName || '',
+        album: releaseTitle || '',
+        title: recording.title || '',
+        duration: Number.isFinite(recording.length) ? recording.length : null,
+      };
+    } finally {
+      try { releaseSlot(); } catch {}
+    }
+  }
+
   async function queryMusicBrainz(title, artistHint, durationSeconds) {
     try {
-      if (!title) return null;
-      const terms = [`recording:"${escapeMusicBrainzQuery(title)}"`];
-      if (artistHint) {
-        terms.push(`artist:"${escapeMusicBrainzQuery(artistHint)}"`);
-      }
-      const params = new URLSearchParams({
-        query: terms.join(' AND '),
-        fmt: 'json',
-        limit: '1',
-      });
-      const releaseSlot = await acquireMetadataSlot();
-      try {
-        await waitForMetadataCooldown();
-        const response = await fetchFn(`${MUSICBRAINZ_ENDPOINT}?${params.toString()}`, {
-          headers: {
-            'User-Agent': 'EduMix/1.3.5 (+https://github.com/sasogu/EduMix)',
-          },
-        });
-        if (!response.ok) {
-          return null;
-        }
-        const data = await response.json();
-        if (!data || !Array.isArray(data.recordings) || !data.recordings.length) {
-          return null;
-        }
-        const recording = data.recordings[0];
-        if (typeof recording?.score === 'number' && recording.score < 60) {
-          return null;
-        }
-        const artistCredit = Array.isArray(recording['artist-credit']) ? recording['artist-credit'] : [];
-        const artistName = artistCredit
-          .map(entry => entry?.name || entry?.artist?.name || '')
-          .filter(Boolean)
-          .join(' & ');
-        const releaseTitle = Array.isArray(recording.releases) && recording.releases.length
-          ? (recording.releases[0]?.title || '')
-          : '';
-        return {
-          artist: artistName || '',
-          album: releaseTitle || '',
-          title: recording.title || '',
-          duration: Number.isFinite(recording.length) ? recording.length : null,
-        };
-      } finally {
-        try { releaseSlot(); } catch {}
-      }
+      return await fetchRecording(title, artistHint, durationSeconds);
     } catch (error) {
       try { console.warn('MusicBrainz lookup failed', error); } catch {}
       return null;
     }
+  }
+
+  // Aplica a la pista lo que aporte el resultado; true si cambió algo
+  function applyLookupResult(track, result) {
+    if (!result) return false;
+    let changed = false;
+    if (result.artist && !track.artist) {
+      const artistName = applySpanishHeuristics(repairMojibake(result.artist)).trim();
+      if (artistName && artistName.length >= 2) {
+        track.artist = artistName;
+        changed = true;
+      }
+    }
+    if (result.album && !track.album) {
+      const albumName = applySpanishHeuristics(repairMojibake(result.album)).trim();
+      if (albumName) {
+        track.album = albumName;
+        changed = true;
+      }
+    }
+    if (!track.userRenamed && result.title) {
+      const cleanResultTitle = applySpanishHeuristics(repairMojibake(result.title)).trim();
+      if (cleanResultTitle && cleanResultTitle.length > 1) {
+        const currentName = getCleanTrackName(track);
+        if (!currentName || currentName.length <= 1 || currentName === track.fileName) {
+          track.name = cleanResultTitle;
+          changed = true;
+        }
+      }
+    }
+    if (changed) onTrackMetadataEnhanced(track);
+    return changed;
   }
 
   async function ensureTrackMetadata(track) {
@@ -117,58 +155,32 @@ export function createMetadataLookup({ onTrackMetadataEnhanced, fetchFn = (...ar
       return false;
     }
     const cacheKey = `${title.toLowerCase()}|${Math.round(Number(track.duration) || 0)}`;
-    const cached = metadataLookupCache.get(cacheKey);
-    if (cached && typeof cached.then !== 'function') {
-      return Boolean(cached);
+    // En caché: un resultado (se aplica a esta pista), null («no encontrado») o una consulta en curso
+    if (metadataLookupCache.has(cacheKey)) {
+      const cached = metadataLookupCache.get(cacheKey);
+      if (typeof cached?.then !== 'function') return applyLookupResult(track, cached);
     }
 
     const lookupPromise = (async () => {
-      if (cached && typeof cached.then === 'function') {
-        return cached;
+      let pending = metadataLookupCache.get(cacheKey);
+      if (typeof pending?.then !== 'function') {
+        pending = fetchRecording(title, '', track.duration);
+        metadataLookupCache.set(cacheKey, pending);
+        try {
+          const result = await pending;
+          metadataLookupCache.delete(cacheKey);
+          if (metadataLookupCache.size >= METADATA_CACHE_MAX) {
+            metadataLookupCache.delete(metadataLookupCache.keys().next().value);
+          }
+          metadataLookupCache.set(cacheKey, result ?? null);
+        } catch (error) {
+          // Fallo pasajero: no se guarda, la próxima vez se vuelve a consultar
+          metadataLookupCache.delete(cacheKey);
+          throw error;
+        }
       }
-      const pending = queryMusicBrainz(title, '', track.duration);
-      metadataLookupCache.set(cacheKey, pending);
-      const result = await pending;
-      if (metadataLookupCache.size >= METADATA_CACHE_MAX) {
-        metadataLookupCache.delete(metadataLookupCache.keys().next().value);
-      }
-      metadataLookupCache.set(cacheKey, result ?? null);
-      return result;
+      return applyLookupResult(track, await pending);
     })()
-      .then(result => {
-        if (!result) {
-          return false;
-        }
-        let changed = false;
-        if (result.artist && !track.artist) {
-          const artistName = applySpanishHeuristics(repairMojibake(result.artist)).trim();
-          if (artistName && artistName.length >= 2) {
-            track.artist = artistName;
-            changed = true;
-          }
-        }
-        if (result.album && !track.album) {
-          const albumName = applySpanishHeuristics(repairMojibake(result.album)).trim();
-          if (albumName) {
-            track.album = albumName;
-            changed = true;
-          }
-        }
-        if (!track.userRenamed && result.title) {
-          const cleanResultTitle = applySpanishHeuristics(repairMojibake(result.title)).trim();
-          if (cleanResultTitle && cleanResultTitle.length > 1) {
-            const currentName = getCleanTrackName(track);
-            if (!currentName || currentName.length <= 1 || currentName === track.fileName) {
-              track.name = cleanResultTitle;
-              changed = true;
-            }
-          }
-        }
-        if (changed) {
-          onTrackMetadataEnhanced(track);
-        }
-        return changed;
-      })
       .catch(error => {
         try { console.warn('Metadata enrichment failed', error); } catch {}
         return false;
