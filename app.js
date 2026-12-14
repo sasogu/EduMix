@@ -395,8 +395,7 @@ const audioEngine = createAudioEngine({
   onTimeUpdate: (player) => {
     handleWaveformProgress(player);
     updateTimeDisplay(player);
-    // En modo directo no se guarda la posición ni el progreso de audiolibro (comportamiento heredado)
-    if (audioEngine.directMode) return;
+    // También en modo directo (iOS): iOS puede cerrar la app sin avisar, así que se guarda mientras suena
     persistResumePosition(player);
     audiobookUi.onTimeUpdate(player);
   },

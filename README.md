@@ -242,4 +242,5 @@ Distribuido bajo la Licencia MIT. Consulta `LICENSE` para más información.
 - `python3 tests/smoke.py` — smoke test con Playwright (listas, pista local, reanudar, temporizador, arranque sin conexión).
 - `python3 tests/compact_smoke.py [carpeta]` — vista compacta: pestañas fijadas, ▶ en la lista que suena, reproductor fijo, móvil y vuelta a la vista completa (capturas opcionales).
 - `node --test tests/sync.test.mjs` — sincronización con Dropbox y WebDAV simulados (`tests/sync-harness.mjs`): compara con las referencias `tests/fixtures/sync-baseline.json` (listas) y `sync-tracks-baseline.json` (subida y descarga de pistas), comprueba que ambos fusionan igual y prueba la orquestación común.
+- `python3 tests/direct_mode_smoke.py` — modo de audio directo de iOS (se presenta como iPad): guarda la posición y el progreso del audiolibro mientras suena y para al acabar un capítulo interno.
 - `python3 tests/update_smoke.py` — aviso de nueva versión: el botón «Actualizar» recarga a la versión nueva aunque el servidor use caché HTTP.

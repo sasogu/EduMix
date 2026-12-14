@@ -1,1 +1,1 @@
-self.EDUMIX_VERSION = '1.17.0';
+self.EDUMIX_VERSION = '1.17.1';
